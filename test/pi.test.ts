@@ -196,3 +196,22 @@ test("a pi sign-in failure parks the account for an hour without a login flow", 
     expect(String(notify.mock.calls[1]?.[0])).toContain("src/pi-gates.ts");
   } finally { notify.mockRestore(); spawn.mockRestore(); which.mockRestore(); }
 });
+
+test("an unavailable Claude account does not trigger a fleet outage while Pi is usable", async () => {
+  mkdirSync(P("journal"), { recursive: true });
+  const notify = spyOn(notifications, "notify").mockResolvedValue([]);
+  const which = spyOn(Bun, "which").mockImplementation((cli) => `/fake/${cli}`);
+  const claude: Account = { cli: "claude", name: "api", dir: "", auth: "api" };
+  const cfg = { accounts: [claude], claude_accounts: { default: { enabled: false },
+    "codex.default": { enabled: false }, "agy.default": { enabled: false }, "pi.default": { enabled: true } } };
+  try {
+    await withPath(tmpdir(), { ZAI_API_KEY: "test" }, async () => {
+      await reportFailure(claude, "auth", "Unauthorized", cfg);
+      expect(notify).toHaveBeenCalledTimes(1); // Claude's auth notice, not a fleet outage
+      cfg.claude_accounts["pi.default"].enabled = false;
+      await reportFailure(claude, "auth", "Unauthorized", cfg);
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(String(notify.mock.calls[1]?.[0])).toMatch(/All AI accounts on|所有 AI 账户都不可用/);
+    });
+  } finally { notify.mockRestore(); which.mockRestore(); }
+});

@@ -588,8 +588,7 @@ export async function reportNetworkBlock(cfg: Cfg, host: string) {
 }
 
 async function alertIfAllExhausted(cfg: Cfg) {
-  const clis: string[] = cfg.clis?.preference ?? ["claude", "codex"];
-  const installed = clis.filter((c) => Bun.which(c));
+  const installed = AGENT_CLIS.filter((c) => Bun.which(c));
   if (pickAccount(cfg, installed)) return;
   // every account switched off is the owner's own pause, not an outage to report
   const on = installed.flatMap((c) => accounts(cfg, c));
