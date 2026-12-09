@@ -626,8 +626,9 @@ async function drainAndExit(why: "stop" | "restart" | "self-update", host: strin
   while (running > 0 || inflight.size > 0) { await Bun.sleep(3000); await Promise.allSettled([...inflight]); }
   // The service manager restarts only a daemon it started itself. One started in a terminal hands over to the installed
   // service or to a successor first; when neither is possible it keeps running, because an exited daemon leaves its host
-  // without one (galileo, 2026-12-09: 2h28 after a self-update exit).
-  if (why !== "stop" && !(await handOver((line) => journal(host, line)))) {
+  // without one (galileo, 2026-12-09: 2h28 after a self-update exit). An unexpected error here must not leave it draining
+  // forever: exit as it did before.
+  if (why !== "stop" && !(await handOver((line) => journal(host, line)).catch(() => true))) {
     const u = updateState();
     if (u?.state === "waiting") setUpdateState({ at: u.at, state: "failed", detail: L("Still running: nothing could start the next daemon", "仍在运行：无法启动下一个 daemon"), from: u.from });
     draining = false;
