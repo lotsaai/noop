@@ -31,12 +31,12 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
 import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, mediaDays, wordsToAnsweredCard, pendingInbound, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onSettingsSaved, startServer, status as hubStatus } from "./server";
-import { addFollowUp, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
+import { addFollowUp, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, type Model, PiModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { isWrite, runTool } from "../cloud/src/tools";
 import { cloudDeploy, startCloudBridge } from "./cloud";
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
 import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
-import { CODE, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, failoverAllowed, cliHintPatch, fleetClis, capOk, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
+import { AGENT_CLIS, CODE, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, failoverAllowed, cliHintPatch, fleetClis, capOk, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
 import { accountEnv, accountsStatus, classify, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
@@ -236,7 +236,8 @@ async function processTask(path: string, cfg: Cfg, host: string) {
   const keepTitle = () => { const t = existsSync(path) ? readDoc(path).meta.title : ""; if (t) meta.title = t; };
   for (let hop = 0; ; hop++) { // quota / login trouble: switch account or CLI on this host instead of waiting it out
     cli = acct.cli;
-    const model = cfg.clis?.[cli]?.model ?? (cli === "claude" ? "claude-opus-5-5" : "default");
+    // a pi account is a model (`model = "provider/id"`): that is what runs, whatever [clis.pi] says
+    const model = acct.model ?? cfg.clis?.[cli]?.model ?? (cli === "claude" ? "claude-opus-5-5" : "default");
     meta.cli_used = cli; meta.model = model; meta.account = acct.name;
     await locked(async () => {
       keepTitle();
@@ -687,8 +688,9 @@ export function failureKind(summary: string, out: string): "network" | "gateway"
   if (!/agent returned no result block/.test(summary)) return "task";
   // The model API or its gateway answered 5xx ("a server-side issue, usually temporary", "No available accounts"):
   // nothing on this machine is broken, and a medic sent to look at it hits the same outage. Just retry.
+  // Pi words the same outages `ERROR: 503 …`, `fetch failed` or a socket error (src/runner.ts keeps them out of the reply).
   const tail = out.slice(-4000);
-  if (/API Error: 5\d\d\b/.test(tail) && classify(tail) === null) return "gateway";
+  if ((/API Error: 5\d\d\b/.test(tail) || /ERROR: (?:\b5\d\d\b|fetch failed\b|.*\bE(?:CONNRESET|TIMEDOUT|NOTFOUND|AI_AGAIN|CONNREFUSED)\b)/.test(tail)) && classify(tail) === null) return "gateway";
   return "tooling";
 }
 
@@ -1007,8 +1009,9 @@ export async function tick(cfg: Cfg, background = false) {
     const s = sample(cfg);
     const max = allowedParallel(s, cfg, running);
     if (running >= max) { stall = `${L("resources", "资源")}: ${running} running, ${max} allowed (mem free ${s.memFreePct}%, disk ${s.diskFreeGB}GB, load ${s.load1}/${s.cores})`; break; }
-    // claude/codex only: default tasks never run on agy, so a signed-in agy must not keep this loop claiming tasks it requeues
-    if (!pickAccount(cfg, ["claude", "codex"].filter((c) => Bun.which(c)))) { stall = L("no usable AI account", "没有可用的 AI 账户"); break; }
+    // any agent CLI: a machine with only agy or pi still runs the tasks set to them. canStart below keeps every task to
+    // its own CLIs, so default (Claude/Codex) tasks are never claimed here and requeued
+    if (!pickAccount(cfg, AGENT_CLIS.filter((c) => Bun.which(c)))) { stall = L("no usable AI account", "没有可用的 AI 账户"); break; }
     if ((await githubStarved(cfg)).starved && list(P("tasks", "inbox"), /^T-.*\.md$/).every((p) => GH_HEAVY.has(readDoc(p).meta.agent))) { stall = L("GitHub quota too low for these agents", "GitHub 配额过低，跑不了这些 agent"); break; }
     const excl = running > 0 ? exclusiveRunning(host, runningIds) : null;
     if (excl) { stall = L(`exclusive task ${excl} running`, `独占任务 ${excl} 运行中`); break; }
@@ -1270,12 +1273,19 @@ async function daemon(cfg: Cfg) {
   setApplyOp((op) => runTool(store, op?.tool, op));
   // the chat model, then fallbacks (router.fallback: model names, default Sonnet): a stuck or out-of-quota model no longer
   // turns the owner's message into a "chat assistant unavailable" note while another model would have answered
+  // `[router] cli = "pi"` puts pi first (its model from router.model, else the account's or [clis.pi]); otherwise pi is
+  // the last fallback, so a machine signed in to pi only still gets answers instead of every message turning into a task
   const routerCli = String(cfg.router?.cli ?? "claude"), routerTimeout = (cfg.router?.timeout_seconds ?? 45) * 1000;
-  const primaryModel = new ClaudeModel(String(cfg.router?.model ?? "claude-haiku-5-5"), routerCli, routerTimeout);
+  const piThinking = String(cfg.router?.thinking ?? "off");
+  const piModel = (name?: string) => new PiModel(name || (cfg.clis?.pi?.model ? String(cfg.clis.pi.model) : undefined), piThinking, routerTimeout);
+  const claudeCli = routerCli === "pi" ? "claude" : routerCli;
+  const primaryModel = new ClaudeModel(String(routerCli !== "pi" && cfg.router?.model ? cfg.router.model : "claude-haiku-5-5"), claudeCli, routerTimeout);
   const fallbackNames: string[] = Array.isArray(cfg.router?.fallback) ? cfg.router.fallback.map(String) : ["claude-sonnet-5-5"];
-  const model = new FallbackModel([primaryModel, ...fallbackNames.map((n) => new ClaudeModel(n, routerCli, routerTimeout))],
-    (from, err) => console.error(`chat brain: model ${from === 0 ? String(cfg.router?.model ?? "claude-haiku-5-5") : fallbackNames[from - 1]} failed (${err}); trying the next one`));
-  if (isPrimary(cfg, host) && Bun.which(routerCli)) primaryModel.warm(systemPrompt());
+  const chain: [string, Model][] = [["claude", primaryModel], ...fallbackNames.map((n): [string, Model] => [n, new ClaudeModel(n, claudeCli, routerTimeout)])];
+  if (routerCli === "pi") chain.unshift([`pi ${cfg.router?.model ?? ""}`.trim(), piModel(cfg.router?.model ? String(cfg.router.model) : undefined)]);
+  else if (Bun.which("pi")) chain.push(["pi", piModel()]);
+  const model = new FallbackModel(chain.map(([, m]) => m), (from, err) => console.error(`chat brain: model ${chain[from][0]} failed (${err}); trying the next one`));
+  if (isPrimary(cfg, host) && Bun.which(claudeCli)) primaryModel.warm(systemPrompt());
   if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel }) => {
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
@@ -1497,7 +1507,7 @@ const HELP = `Noop — your own AI team
 
   noop tasks                  the work queue, routines waiting for approval and open decisions
   noop tick                   one cycle: pull → routines → replies → judge → run tasks → push
-  noop add "title" [-b body] [-a agent] [-r os:linux (hard)] [--prefer os:macos (soft)] [-w heavy|exclusive] [--host name] [--repo ~/work/x] [-p high] [--cli claude|codex|agy]
+  noop add "title" [-b body] [-a agent] [-r os:linux (hard)] [--prefer os:macos (soft)] [-w heavy|exclusive] [--host name] [--repo ~/work/x] [-p high] [--cli claude|codex|agy|pi]
   (-w exclusive: benchmarks; starts only on an idle host and nothing else starts there while it runs)
   noop decide D-0001 "A"      answer a decision from the terminal
   noop learn [--full] [--dry]  learn the CEO from local Claude/Codex sessions (digest stays local; principles go to memory)

@@ -30,6 +30,7 @@
 | `src/sync.ts` | file sync with the Worker (CAS commit, pull, merge of append-only files) |
 | `src/integrity.ts` | torn-write protection: spots zero-filled files, durable writes, restores memory files, daily memory snapshots |
 | `src/runner.ts` | prompt building and running Claude Code / Codex |
+| `src/pi-output.ts`, `src/pi-gates.ts` | Pi's JSON event stream; the pi extension that enforces the gates and adds the shared MCP servers |
 | `src/decisions.ts`, `src/autonomy.ts` | the judge, proposals, graduated autonomy |
 | `src/gates.ts`, `src/github.ts` | hard gates, GitHub quota etiquette |
 | `src/accounts.ts` | multiple AI accounts, quota cooldown, remote login links |
@@ -64,5 +65,6 @@ Auth: the machine token (hosts) or an owner session from email login (clients). 
 
 - The lead agent owns every task and decides how much process it needs; other roles are spawned as parallel sub-agents.
 - Hard gates (`src/gates.ts`) are enforced through Claude Code's `--disallowedTools`, not model judgment: merge, approve, release, publish, force-push, pushing to main, repo/secret admin, GitHub REST loops. Running one requires an owner decision, which unlocks the approvable gates (merge, approve, release, publish, push) for that task only; repo deletion, secrets, `rm -rf /` or `~` and `[gates] extra` stay blocked.
+- Pi gets the same deny list mechanically through `src/pi-gates.ts`, a pi extension loaded with `-e`: Noop writes the rules to a private 0600 file per run and the extension blocks matching `bash` commands before they run. A rule the hook cannot check (anything but `Bash(...)`) makes Pi unusable on that host until it is removed.
 - Anything posted outside Noop carries the agent's signature.
 - Failures are retried; tooling problems go to the medic; the owner is told only about failures of work they asked for, in one plain sentence.
