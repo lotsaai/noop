@@ -19,8 +19,19 @@ test("a CLI pinned on the task itself wins over the planner's hint", () => {
   expect(allowedClis({ agent: "lead", cli: "claude", cli_hint: "codex" }, cfg())).toEqual(["claude"]);
 });
 
-test("without a member config the planner's hint decides", () => {
-  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "codex" }, cfg())).toEqual(["codex"]);
+test("without a member config the planner's hint goes first, the other CLIs after it", () => {
+  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "codex" }, cfg())).toEqual(["codex", "claude"]);
+});
+
+// With only Pi switched on, every task queued forever: the default was Claude and Codex only, and a planner hint of
+// "codex" narrowed it to a CLI the owner had switched off.
+test("an opt-in CLI the owner turned on in Settings joins the defaults, after Claude and Codex", () => {
+  const on = (prefs: Record<string, unknown>) => ({ clis: {}, claude_accounts: prefs }) as any;
+  expect(allowedClis({ agent: "lead", cli: "auto" }, on({ "pi.default": { priority: 50 } }))).toEqual(["claude", "codex", "pi"]);
+  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "codex" }, on({ "pi.default": {}, codex_x: {} }))).toEqual(["codex", "claude", "pi"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, on({ "pi.default": { enabled: false }, "agy.default": { enabled: false } }))).toEqual(BOTH);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, { clis: {}, accounts: [{ cli: "pi", name: "glm", model: "zai/glm" }] } as any)).toEqual(["claude", "codex", "pi"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, cfg())).toEqual(BOTH); // nothing turned on: unchanged
 });
 
 test("neither config nor hint: either CLI, Claude first", () => {
@@ -28,15 +39,15 @@ test("neither config nor hint: either CLI, Claude first", () => {
 });
 
 test("a member without its own config is unaffected by another member's", () => {
-  expect(allowedClis({ agent: "reporter", cli: "auto", cli_hint: "codex" }, cfg({ lead: ["codex"] }))).toEqual(["codex"]);
+  expect(allowedClis({ agent: "reporter", cli: "auto", cli_hint: "codex" }, cfg({ lead: ["codex"] }))).toEqual(["codex", "claude"]);
 });
 
 test("an empty member list falls through instead of forbidding every CLI", () => {
-  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "codex" }, cfg({ lead: [] }))).toEqual(["codex"]);
+  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "codex" }, cfg({ lead: [] }))).toEqual(["codex", "claude"]);
 });
 
 test("a malformed (non-array) member config is ignored instead of crashing", () => {
-  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "codex" }, cfg({ lead: "codex" }))).toEqual(["codex"]);
+  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "codex" }, cfg({ lead: "codex" }))).toEqual(["codex", "claude"]);
 });
 
 test("a hint outside {claude, codex} is ignored rather than pinned", () => {

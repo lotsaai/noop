@@ -13,7 +13,8 @@ import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
 import { join, relative } from "node:path";
-import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, localTimeZone, locked, now, readDoc, today, writeDoc } from "./core";
+import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, localTimeZone, locked, now, readDoc, today, unshim, writeDoc } from "./core";
+import { piFailure, piText } from "./pi-output";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, TASK_DIRS, runTool, toolsFor, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
@@ -262,6 +263,89 @@ export class ClaudeModel implements Model {
       };
     } }));
     if (!models.length) throw new Error("No Claude account available");
+    return new FallbackModel(models, undefined, (err) => classify(String(err)) !== null).open(system);
+  }
+}
+
+/** `pi --mode rpc`: one process per conversation, each turn one `prompt` command; the reply is the last assistant message
+ *  once pi settles. No tools, no extensions, none of the machine's own pi setup: the brain's JSON reply is its tool use. */
+export class PiProcessModel implements Model {
+  constructor(private model?: string, private thinking = "off", private timeoutMs = 45_000, private account?: Account) {}
+  async open(system: string) {
+    mkdirSync(BRAIN_DIR, { recursive: true });
+    const { NOOP_PI_MODEL: own, ...env } = this.account ? accountEnv(this.account) : {};
+    const model = own || this.model;
+    const proc = Bun.spawn(unshim(["pi", "--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-skills", "--no-prompt-templates",
+      "--no-context-files", "--thinking", this.thinking, ...(model ? ["--model", model] : []), "--system-prompt", system]),
+    { cwd: BRAIN_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...env } });
+    const stdin = proc.stdin as import("bun").FileSink;
+    const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
+    const dec = new TextDecoder();
+    let buf = "", turn = 0;
+    const next = async (): Promise<any> => {
+      for (;;) {
+        const nl = buf.indexOf("\n");
+        if (nl >= 0) {
+          const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+          try { return JSON.parse(line); } catch { continue; }
+        }
+        const { value, done } = await reader.read();
+        if (done) throw new Error("model process ended");
+        buf += dec.decode(value, { stream: true });
+      }
+    };
+    const reply = async (id: string): Promise<string> => {
+      let text: string | undefined, failure: string | undefined;
+      for (;;) {
+        const e = await next();
+        if (e?.type === "response" && e.id === id) {
+          if (!e.success) throw new Error(String(e.error ?? "pi refused the prompt"));
+          if (e.data?.disposition === "handled") return "";
+          continue;
+        }
+        text = piText(e) ?? text;
+        failure = piFailure(e) ?? failure;
+        if (e?.type === "agent_settled") {
+          if (failure && !text) throw new Error(failure);
+          return text ?? "";
+        }
+      }
+    };
+    return {
+      send: async (message: string) => {
+        const id = `turn-${++turn}`;
+        stdin.write(`${JSON.stringify({ id, type: "prompt", message })}\n`);
+        stdin.flush();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([reply(id), new Promise<string>((_, rej) => { timer = setTimeout(() => rej(new Error("model timeout")), this.timeoutMs); })]);
+        } finally { clearTimeout(timer); }
+      },
+      close: () => { try { stdin.end(); } catch { /* already closed */ } proc.kill(); },
+    };
+  }
+}
+
+/** Chat on pi, over this machine's usable pi accounts in priority order, parking one that hits a quota or sign-in wall. */
+export class PiModel implements Model {
+  constructor(private model?: string, private thinking = "off", private timeoutMs = 45_000) {}
+  async open(system: string) {
+    const cfg = loadConfig();
+    const models: Model[] = accounts(cfg, "pi").filter(usable).map((a) => ({ open: async (prompt: string) => {
+      const session = await new PiProcessModel(this.model, this.thinking, this.timeoutMs, a).open(prompt);
+      return {
+        close: () => session.close(),
+        send: async (text: string) => {
+          try { return await session.send(text); }
+          catch (error) {
+            const kind = classify(String(error));
+            if (kind) await reportFailure(a, kind, String(error), cfg);
+            throw error;
+          }
+        },
+      };
+    } }));
+    if (!models.length) throw new Error("No pi account available");
     return new FallbackModel(models, undefined, (err) => classify(String(err)) !== null).open(system);
   }
 }

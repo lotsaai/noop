@@ -74,6 +74,8 @@ if ($env:NOOP_GUEST) {
 Step "AI tools"
 $missing = @("claude", "codex", "gh") | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }
 if ($missing) { Write-Host "! missing: $($missing -join ', ') (install and log in for full capability)" -ForegroundColor Yellow } else { Ok "claude, codex, gh" }
+# pi is opt-in (a member set to it in Settings → Members), so it is reported when present and never asked for
+if (Get-Command pi -ErrorAction SilentlyContinue) { Step "Pi"; Ok "found (opt-in: Settings → Members; sign in with: pi auth login <provider>)" }
 Write-Host ""
 
 $env:NOOP_HOME = $HomeDir

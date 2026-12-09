@@ -58,6 +58,8 @@ fi
 missing=()
 for c in claude codex gh; do command -v "$c" >/dev/null || missing+=("$c"); done
 step "AI tools"; if [ ${#missing[@]} -eq 0 ]; then ok "claude, codex, gh"; else warn "missing: ${missing[*]} (install and log in for full capability)"; fi
+# pi is opt-in (a member set to it in Settings → Members), so it is reported when present and never asked for
+if command -v pi >/dev/null; then step "Pi"; ok "found (opt-in: Settings → Members; sign in with: pi auth login <provider>)"; fi
 echo
 
 export NOOP_HOME="$HOME_DIR"

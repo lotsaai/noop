@@ -3016,6 +3016,16 @@ describe("commands", () => {
     await app.press("id:account-save");
     await app.waitUntil(() => puts.some((p) => p.claude_accounts?.["agy.default"]));
     expect(puts.find((p) => p.claude_accounts?.["agy.default"]).claude_accounts).toEqual({ "agy.default": { label: "", priority: 2 } });
+    // and Pi, signed in on each machine too
+    await app.waitUntil(() => app.count("id:account-editor") === 0);
+    await app.press("id:account-pi.default");
+    await app.waitFor("text:Pi · each machine's own sign-in");
+    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/pi-editor.png`);
+    await app.clear("id:account-priority");
+    await app.type("id:account-priority", "3");
+    await app.press("id:account-save");
+    await app.waitUntil(() => puts.some((p) => p.claude_accounts?.["pi.default"]));
+    expect(puts.find((p) => p.claude_accounts?.["pi.default"]).claude_accounts).toEqual({ "pi.default": { label: "", priority: 3 } });
   });
 
   test("settings connects Slack: turn it on, paste the two tokens, and set what Noop may answer", async () => {

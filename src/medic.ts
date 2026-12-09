@@ -4,7 +4,8 @@
 // "something's wrong → ask AI to fix it" integration.
 import { $ } from "bun";
 import { codexMessages } from "./codex-output";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { PI_HOOK_ENV, piMessages } from "./pi-output";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { arch, homedir, platform, release } from "node:os";
 import { join } from "node:path";
 import { type Cfg, CODE, L, DATA, hostName, HOME_DIR, promptStdin, unshim } from "./core";
@@ -61,20 +62,30 @@ export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; k
   mkdirSync(LOGDIR, { recursive: true });
   writeFileSync(STATE, JSON.stringify(state));
 
-  const cli = ["claude", "codex"].find((c) => Bun.which(c));
-  if (!cli) { console.error("medic: neither claude nor codex is installed"); return null; }
+  const cli = ["claude", "codex", "pi"].find((c) => Bun.which(c));
+  if (!cli) { console.error("medic: none of claude, codex or pi is installed"); return null; }
   const prompt = PROMPT(problem, await context(), cfg.medic?.push !== false);
-  const cmd = cli === "claude"
-    ? ["claude", "-p", "--output-format", "text", "--permission-mode", "bypassPermissions", "--disallowedTools", "Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)"]
-    : ["codex", "exec", "--json", "--skip-git-repo-check", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "-"];
+  const deny = ["Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)"];
+  // pi: the same deny list, enforced by Noop's gate hook from a private file for this run (src/pi-gates.ts)
+  const hook = cli === "pi" ? join(HOME_DIR, "run", `pi-hook-medic-${crypto.randomUUID()}.json`) : undefined;
+  if (hook) { mkdirSync(join(HOME_DIR, "run"), { recursive: true, mode: 0o700 }); writeFileSync(hook, JSON.stringify({ deny, mcp: {} }), { mode: 0o600 }); }
+  const commands: Record<string, string[]> = {
+    claude: ["claude", "-p", "--output-format", "text", "--permission-mode", "bypassPermissions", "--disallowedTools", ...deny],
+    codex: ["codex", "exec", "--json", "--skip-git-repo-check", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "-"],
+    pi: ["pi", "-p", "--mode", "json", "--no-session", "--no-extensions", "-e", join(import.meta.dir, "pi-gates.ts"),
+      ...(cfg.clis?.pi?.model ? ["--model", String(cfg.clis.pi.model)] : [])],
+  };
   console.error(`🩺 medic (${cli}) is looking at: ${problem.split("\n")[0].slice(0, 120)}`);
   const input = promptStdin(prompt);
-  const p = Bun.spawn(unshim(cmd), { cwd: CODE, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, HUB_NO_MEDIC: "1" } });
+  const p = Bun.spawn(unshim(commands[cli]), { cwd: CODE, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
+    env: { ...process.env, HUB_NO_MEDIC: "1", ...(hook ? { [PI_HOOK_ENV]: hook } : {}) } });
   input.done();
   const timer = setTimeout(() => p.kill(), (cfg.medic?.timeout_minutes ?? 30) * 60_000);
   const [raw, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-  const out = cli === "codex" ? codexMessages(raw) : raw;
+  const parsers: Record<string, (s: string) => string> = { codex: codexMessages, pi: piMessages };
+  const out = parsers[cli]?.(raw) ?? raw;
   await p.exited; clearTimeout(timer);
+  if (hook) rmSync(hook, { force: true });
   const log = join(LOGDIR, `${new Date().toISOString().replace(/[:.]/g, "-")}-${kind}.log`);
   writeFileSync(log, `${problem}\n\n${raw}\n\n[stderr]\n${err}`);
   const m = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop();

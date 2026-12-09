@@ -325,16 +325,28 @@ export function unshim(cmd: string[], platform: string = process.platform, find:
  *  1. a CLI pinned on the task itself (`noop add --cli …`, a routine's `cli`): the owner naming one for this task;
  *  2. the owner's per-member config (Settings → Members → `clis.agents`): policy for that agent, not a suggestion;
  *  3. `cli_hint`, what the planner (an AI call, see planInbox) suggested for this task — a hint, so it may not
- *     override policy. It used to be written into `cli`, which made every planned task look owner-pinned;
- *  4. otherwise either CLI, Claude first.
+ *     override policy. It used to be written into `cli`, which made every planned task look owner-pinned. It is
+ *     tried first, then the defaults: a hint naming a CLI that is switched off must not strand the task;
+ *  4. otherwise Claude, then Codex, then each opt-in CLI (agy, pi) the owner turned on (see optedIn).
+ *     Before, the default was Claude and Codex only: with just Pi switched on, every task queued forever.
  *  The per-member config is checked before the hint on purpose: an owner who sets a member to codex-only in the app
  *  must not have that silently undone by the planner picking Claude for a task it calls "hard". */
 export function allowedClis(meta: Record<string, string>, cfg: Cfg): string[] {
   if (meta.cli && meta.cli !== "auto") return [meta.cli];
   const per = cfg.clis?.agents?.[meta.agent || "lead"];
   if (Array.isArray(per) && per.length) return per;
-  if (meta.cli_hint === "claude" || meta.cli_hint === "codex") return [meta.cli_hint];
-  return ["claude", "codex"];
+  const defaults = ["claude", "codex", ...optedIn(cfg)];
+  const hint = meta.cli_hint;
+  return hint && AGENT_CLIS.includes(hint) ? [hint, ...defaults.filter((c) => c !== hint)] : defaults;
+}
+
+/** The opt-in CLIs (agy, pi) the owner turned on: an account of theirs in Settings → AI accounts that is not switched
+ *  off (`claude_accounts["pi.default"]`), or one listed under [[accounts]] in config.toml. */
+export function optedIn(cfg: Cfg): string[] {
+  const prefs: Record<string, { enabled?: boolean }> = cfg.claude_accounts && typeof cfg.claude_accounts === "object" ? cfg.claude_accounts : {};
+  const listed: { cli?: string }[] = Array.isArray(cfg.accounts) ? cfg.accounts : [];
+  return ["agy", "pi"].filter((c) => Object.entries(prefs).some(([k, p]) => k.startsWith(`${c}.`) && p?.enabled !== false)
+    || listed.some((a) => a?.cli === c));
 }
 
 /** What the planner may write back about the CLI: only a `cli_hint`, and only when the task is not pinned and its
@@ -348,11 +360,11 @@ export function cliHintPatch(meta: Record<string, string>, per: unknown, suggest
   return { cli_hint: hint };
 }
 
-/** The agent CLIs Noop can run tasks with. Antigravity (`agy`) is opt-in: a task uses it only when the owner names it
- *  (a member's CLIs in Settings or `noop add --cli agy`); the default stays Claude, then Codex. */
-export const AGENT_CLIS = ["claude", "codex", "agy"];
+/** The agent CLIs Noop can run tasks with. Antigravity (`agy`) and Pi (`pi`) are opt-in: a task uses one only when the
+ *  owner names it (a member's CLIs in Settings or `noop add --cli agy|pi`); the default stays Claude, then Codex. */
+export const AGENT_CLIS = ["claude", "codex", "agy", "pi"];
 /** How a CLI is called in the app and in notices. */
-export const cliName = (cli: string) => (cli === "claude" ? "Claude" : cli === "codex" ? "Codex" : cli === "agy" ? "Antigravity" : cli);
+export const cliName = (cli: string) => (cli === "claude" ? "Claude" : cli === "codex" ? "Codex" : cli === "agy" ? "Antigravity" : cli === "pi" ? "Pi" : cli);
 
 /** The agent CLIs installed on at least one of these hosts, read from their `cli:*` caps. */
 export function fleetClis(caps: string[][]): string[] {

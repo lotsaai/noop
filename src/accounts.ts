@@ -1,13 +1,17 @@
 // Multi-account rotation for Claude Code / Codex / Antigravity + remote-assisted login via Slack/Discord.
 // Antigravity (`agy`) keeps every signed-in account in its own store and picks one with AGY_ACCOUNT=<name>; it has
 // no headless login, so an agy account that needs signing in is parked for an hour and the owner is told once a day.
+// Pi (`pi`) is the same: it signs in per machine (`pi auth login <provider>`), and its accounts are models
+// (`model = "provider/id"`); one is usable only when `pi auth check` says so and its gate hook can check every rule.
 // Accounts are per machine (credentials never enter the shared data repo):
 //   ~/.noop/accounts/<cli>-<name>/   → CLAUDE_CONFIG_DIR or CODEX_HOME for that account
 //   ~/.noop/accounts/state.json      → cooldowns, auth status, pending logins
 import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, failoverAllowed, hm, hostName, journal, setBeatAccounts, HOME_DIR } from "./core";
+import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, failoverAllowed, hm, hostName, journal, setBeatAccounts, unshim, HOME_DIR } from "./core";
+import { claudeDisallowed } from "./gates";
+import { unenforceableOnPi } from "./pi-output";
 import { notify } from "./notify";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 
@@ -15,7 +19,8 @@ const HOME = join(HOME_DIR, "accounts");
 const STATE = join(HOME, "state.json");
 
 export type Account = { cli: string; name: string; dir: string; default?: boolean; auth?: "oauth" | "api";
-  /** A named account from Settings → Keys: the <NAME> of its CLAUDE_ACCOUNT_<NAME>_* keys. */ shared?: string };
+  /** A named account from Settings → Keys: the <NAME> of its CLAUDE_ACCOUNT_<NAME>_* keys. */ shared?: string;
+  /** pi: the model it runs, "provider/id". */ model?: string };
 type AState = { cooldown_until?: string; needs_login?: boolean; last_error?: string; login_id?: string; token?: string; cred?: number; told?: string; login_fails?: number; login_tried?: number; key?: string };
 type State = { accounts: Record<string, AState>; seq: number; alerted?: Record<string, string>; modes?: Record<string, AuthMode> };
 
@@ -56,7 +61,53 @@ export function accounts(cfg: Cfg, cli: string): Account[] {
     clearCooldown(cfg, cli, mode);
     journal(hostName(cfg), `🔐 ${cli} sign-in switched to ${mode} by the owner`);
   }
-  return applyMode(allAccounts(cfg, cli).filter((a) => enabled(a, cfg)), mode);
+  return applyMode(allAccounts(cfg, cli).filter((a) => enabled(a, cfg) && (a.cli !== "pi" || piUsable(a, cfg))), mode);
+}
+
+/** Provider keys pi reads from the environment (pi's docs/providers.md). */
+const PI_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ZAI_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY", "CEREBRAS_API_KEY", "NVIDIA_API_KEY"];
+/** What piUsable looks at on this machine; tests pass their own. */
+export type PiProbe = { which: (bin: string) => string | null; check: (model: string) => string; env: Record<string, string | undefined>; authFile: string };
+const piProbe = (): PiProbe => ({
+  which: (bin) => Bun.which(bin), check: piAuthCheck, env: process.env,
+  authFile: join(process.env.PI_CODING_AGENT_DIR?.replace(/^~/, homedir()) || join(homedir(), ".pi", "agent"), "auth.json"),
+});
+/** `pi auth check` for a model: "ready", "not_ready" or "invalid" (no model call, no token refresh). */
+function piAuthCheck(model: string): string {
+  try {
+    const r = Bun.spawnSync(unshim(["pi", "auth", "check", "--json", "--no-refresh", "--model", model]), { stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+    return String(JSON.parse(r.stdout.toString())?.status ?? "");
+  } catch { return ""; }
+}
+const piChecked = new Map<string, { at: number; ready: boolean }>(); // model → last check, so a tick spawns none
+
+/** May this machine run tasks on a pi account? pi must be installed, its gate hook must be able to check every gate,
+ *  and the account's model must be signed in; the default account without a model needs any stored sign-in or key. */
+export function piUsable(a: Account, cfg: Cfg, probe: PiProbe = piProbe()): boolean {
+  if (!probe.which("pi")) return false;
+  const bad = unenforceableOnPi(claudeDisallowed(cfg));
+  if (bad.length) { tellPiGates(cfg, bad); return false; }
+  if (a.model) {
+    const hit = piChecked.get(a.model);
+    if (hit && Date.now() - hit.at < 5 * 60_000) return hit.ready;
+    const ready = probe.check(a.model) === "ready";
+    piChecked.set(a.model, { at: Date.now(), ready });
+    return ready;
+  }
+  if (!a.default) return false; // a named pi account is a model
+  if (PI_KEYS.some((k) => probe.env[k])) return true;
+  try { return Object.keys(JSON.parse(readFileSync(probe.authFile, "utf8")) ?? {}).length > 0; } catch { return false; }
+}
+
+/** Once a day per rule set: why Pi does not run here. */
+function tellPiGates(cfg: Cfg, bad: string[]) {
+  const s = load();
+  const mark = `${new Date().toISOString().slice(0, 10)} ${bad.join(" ")}`;
+  if (s.alerted?.pi_gates === mark) return;
+  s.alerted = { ...s.alerted, pi_gates: mark };
+  save(s);
+  journal(hostName(cfg), L(`🚧 Pi does not run on this machine: its gate hook cannot check ${bad.join(", ")}. Remove that from [gates] extra, or keep Pi off the member.`,
+    `🚧 这台机器不使用 Pi：它的闸门钩子无法检查 ${bad.join("、")}。请把它从 [gates] extra 中删除，或者不要让成员使用 Pi。`));
 }
 
 /** The owner's on/off switch for an account (Settings → AI accounts): off parks it on every machine until switched
@@ -124,7 +175,7 @@ function baseAccounts(cfg: Cfg, cli: string): Account[] {
   const list: Account[] = (cfg.accounts ?? []).filter((a: Account) => a.cli === cli)
     .map((a: Account) => ({ ...a, dir: (a.dir ?? join(HOME, `${a.cli}-${a.name}`)).replace(/^~/, homedir()) }));
   if (list.length) return list;
-  const primary: Account = { cli, name: "default", dir: "", default: true };
+  const primary: Account = { cli, name: "default", dir: "", default: true, ...(cli === "pi" && cfg.clis?.pi?.model ? { model: String(cfg.clis.pi.model) } : {}) };
   // An explicitly parked key is a fallback, never the subscription's replacement.
   const api = cli === "claude" ? claudeApiEnv() : {};
   if (api.ANTHROPIC_API_KEY || api.ANTHROPIC_AUTH_TOKEN) return [
@@ -196,7 +247,7 @@ export function codexGatewayAuth(dir: string): string | null {
 
 function usesGateway(a: Account): boolean {
   if (a.auth) return a.auth === "api";
-  if (a.cli === "agy") return false;
+  if (a.cli === "agy" || a.cli === "pi") return false;
   const dir = a.default ? join(homedir(), a.cli === "claude" ? ".claude" : ".codex") : a.dir;
   if (a.cli === "claude") return !!gatewayAuth(dir);
   if (a.cli === "codex") return !!codexGatewayAuth(dir);
@@ -205,7 +256,7 @@ function usesGateway(a: Account): boolean {
 
 /** When the CLI's login was last written: a new login (another account) changes it. */
 function credStamp(a: Account): number {
-  if (a.cli === "agy") return 0; // agy's sign-in store is internal; its parking is a timed cooldown instead
+  if (a.cli === "agy" || a.cli === "pi") return 0; // their sign-in stores are their own; parking is a timed cooldown instead
   const dir = a.default ? join(homedir(), a.cli === "claude" ? ".claude" : ".codex") : a.dir;
   const f = join(dir, a.cli === "claude" ? ".credentials.json" : "auth.json");
   try { return statSync(f).mtimeMs; } catch {}
@@ -265,7 +316,10 @@ export function usable(a: Account): boolean {
 }
 
 /** The command that signs a CLI in on a machine, for notices. */
-export const loginHint = (cli: string) => (cli === "claude" ? "claude /login" : cli === "codex" ? "codex login" : cli === "agy" ? "agy" : `${cli} login`);
+export const loginHint = (cli: string, model?: string) => {
+  if (cli === "pi") return `pi auth login${model?.includes("/") ? ` ${model.split("/")[0]}` : ""}`;
+  return ({ claude: "claude /login", codex: "codex login", agy: "agy" } as Record<string, string>)[cli] ?? `${cli} login`;
+};
 
 /** Pick an available (cli, account) honoring preference order. */
 export function pickAccount(cfg: Cfg, clis: string[]): Account | null {
@@ -273,8 +327,8 @@ export function pickAccount(cfg: Cfg, clis: string[]): Account | null {
   return null;
 }
 
-// agy falls back to Claude; Claude and Codex never fall over to agy, which runs only where the owner asked for it.
-const OTHER_CLI: Record<string, string> = { claude: "codex", codex: "claude", agy: "claude" };
+// agy and pi fall back to Claude; Claude and Codex never fall over to them, as they run only where the owner asked.
+const OTHER_CLI: Record<string, string> = { claude: "codex", codex: "claude", agy: "claude", pi: "claude" };
 
 /** After `failed` hit a quota/login wall (or nothing in `wanted` is usable when failed is null):
  *  another usable account of the same CLI first, else the other CLI (codex <-> claude) when `crossOk` allows it. */
@@ -323,6 +377,7 @@ export function accountEnv(a: Account): Record<string, string> {
     const tok = claudeOAuthToken(a);
     if (tok) env.CLAUDE_CODE_OAUTH_TOKEN = tok;
   }
+  if (a.cli === "pi") return a.model ? { ...env, NOOP_PI_MODEL: a.model } : env; // runAgent makes it pi's --model
   if (a.default) return env;
   if (a.cli === "agy") return { ...env, AGY_ACCOUNT: a.name }; // one of agy's signed-in accounts, by name
   mkdirSync(a.dir, { recursive: true });
@@ -337,10 +392,10 @@ export function accountEnv(a: Account): Record<string, string> {
 // "try again at/in <time>" is a quota reset hint. A vague "try again in a moment" is what a gateway 5xx says
 // ("a server-side issue, usually temporary"): counting it as quota put the account on a one-hour cooldown
 // and moved all its work to the other CLI over a blip.
-const QUOTA = /usage limit|rate[ -]?limit|limit reached|quota|credit balance is too low|no credits remaining|insufficient credits|purchase more credits|out of credits|\b402\b|add credits to continue|payment is past due|too many requests|\b429\b|overloaded|hit your .*limit|try again (at|in)(?! (?:a|a few|some) (?:moments?|bit|while|seconds?|minutes?)\b)/i;
+const QUOTA = /usage limit|rate[ -]?limit|limit reached|quota|credit balance is too low|no credits remaining|insufficient credits|purchase more credits|out of credits|credits? (?:exhausted|depleted)|billing (?:hard )?limit|payment required|\b402\b|add credits to continue|payment is past due|too many requests|\b429\b|overloaded|hit your .*limit|try again (at|in)(?! (?:a|a few|some) (?:moments?|bit|while|seconds?|minutes?)\b)/i;
 // "login reached its time limit" is Claude Code's wording for a subscription login that expired and cannot be renewed.
 // Unrecognised, it is not an auth failure: the account is never parked and chat never fails over to the next account.
-const AUTH = /not logged in|please run \/login|invalid api key|authentication[_ ]error|\b401\b|oauth (token|session) (has )?expired|login reached its time limit|login required|unauthorized|codex login|no valid authentication found|please sign in|matches no signed-in account/i;
+const AUTH = /not logged in|please run \/login|invalid api key|authentication[_ ]error|\b401\b|oauth (token|session) (has )?expired|login reached its time limit|login required|unauthorized|codex login|no valid authentication found|please sign in|matches no signed-in account|no api key|no credentials|not_ready|provider_not_found|authentication failed|noop gate hook failed/i;
 
 export type Failure = "quota" | "auth" | null;
 
@@ -434,6 +489,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
   st.key = sharedKeyId(a);
   const gateway = kind === "auth" && usesGateway(a);
   const agy = kind === "auth" && a.cli === "agy";
+  const pi = kind === "auth" && a.cli === "pi";
   // A shared setup-token outranks anything a login on this machine saves: only replacing it in Settings → Keys helps.
   const sharedToken = kind === "auth" && !gateway && !!st.key;
   if (kind === "quota") {
@@ -449,7 +505,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
       const at = day + until.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
       void notify([L(`${cliName(a.cli)} (${host}) is out of quota, back around ${at}.`, `${cliName(a.cli)}（${host}）额度用完了，约 ${at} 恢复。`),
         others.length ? L(`Until then tasks go to ${others.join(", ")}.`, `这期间任务先交给 ${others.join("、")} 做。`) : L("No AI is available until then, tasks will queue.", "这期间没有可用的 AI，任务会排队等着。"),
-        L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)].join("\n"),
+        L(`To recover now: run ${loginHint(a.cli, a.model)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli, a.model)} 换个账号，登录后会自动接着用，不用等。`)].join("\n"),
         cfg, { kind: "notice" });
     }
   } else if (agy) {
@@ -462,6 +518,23 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
       journal(host, `🔑 ${key(a)} is not signed in → cooldown 1h`);
       void notify(L(`Antigravity (${host}) is not signed in${a.default ? "" : ` as "${a.name}"`}. Run \`agy\` on that machine once and sign in; tasks retry within an hour.`,
         `Antigravity（${host}）${a.default ? "" : `的账号「${a.name}」`}没有登录。请在那台机器上运行一次 \`agy\` 完成登录，任务会在一小时内重试。`), cfg, { kind: "notice" });
+    }
+  } else if (pi) {
+    // Like agy: no headless login. A gate hook that failed (src/runner.ts runAgent) parks it the same way, so the task
+    // fails over to Claude instead of running unguarded.
+    st.needs_login = false;
+    st.cooldown_until = new Date(Date.now() + 60 * 60_000).toISOString();
+    const day = new Date().toISOString().slice(0, 10);
+    if (st.told !== `pi:${day}`) {
+      st.told = `pi:${day}`;
+      const hook = output.match(/Noop gate hook failed: ([^\n]*)/)?.[1];
+      const login = loginHint("pi", a.model);
+      journal(host, hook ? `🚧 ${key(a)} gate hook failed → cooldown 1h` : `🔑 ${key(a)} is not signed in → cooldown 1h`);
+      void notify(hook
+        ? L(`Pi (${host}) could not run Noop's gate hook (${hook}), so tasks go to Claude and Pi is retried within an hour. Check that pi on that machine can load src/pi-gates.ts.`,
+          `Pi（${host}）无法运行 Noop 的闸门钩子（${hook}），任务先交给 Claude，一小时内再试 Pi。请检查那台机器上的 pi 能否加载 src/pi-gates.ts。`)
+        : L(`Pi (${host}) is not signed in${a.model ? ` for ${a.model}` : ""}. Run \`${login}\` on that machine; tasks retry within an hour.`,
+          `Pi（${host}）${a.model ? `的 ${a.model} ` : ""}没有登录。请在那台机器上运行 \`${login}\`，任务会在一小时内重试。`), cfg, { kind: "notice" });
     }
   } else if (gateway) {
     // Gateway/API-key auth has no OAuth login to refresh. Retrying `claude setup-token` / `codex login --device-auth`
@@ -496,7 +569,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
     journal(host, `🔑 ${key(a)} needs login`);
   }
   save(s);
-  if (kind === "auth" && !gateway && !sharedToken && !agy && loginRetryDue(st)) await startLogin(a, cfg);
+  if (kind === "auth" && !gateway && !sharedToken && !agy && !pi && loginRetryDue(st)) await startLogin(a, cfg);
   await alertIfAllExhausted(cfg);
 }
 
@@ -649,7 +722,7 @@ function loginRetryDue(st: AState): boolean {
 /** Periodically retry logins for accounts still flagged (e.g. after an expired link). */
 export async function retryLogins(cfg: Cfg) {
   const s = load();
-  for (const cli of ["claude", "codex"]) for (const a of accounts(cfg, cli)) { // agy has no headless login to retry
+  for (const cli of ["claude", "codex"]) for (const a of accounts(cfg, cli)) { // agy and pi have no headless login to retry
     const st = s.accounts[key(a)];
     if (!st?.needs_login || pending.size || !Bun.which(cli)) continue;
     if (sharedKeyId(a)) continue; // a shared token is replaced in Settings → Keys, a login here cannot
@@ -687,7 +760,7 @@ export function accountIdentity(a: Account, shared: Record<string, string> = cac
       return j?.oauthAccount?.emailAddress || undefined;
     } catch { return undefined; }
   }
-  if (a.cli === "agy") return a.default ? undefined : a.name;
+  if (a.cli === "agy" || a.cli === "pi") return a.default ? undefined : a.name;
   if (a.cli === "codex") {
     try {
       const tok = JSON.parse(readFileSync(join(a.default ? join(dir, ".codex") : a.dir, "auth.json"), "utf8"))?.tokens?.id_token;
@@ -713,8 +786,9 @@ export function accountsInfo(cfg: Cfg): AccountInfo[] {
       const st = s.accounts[key(a)] ?? {};
       const cool = !!st.cooldown_until && Date.parse(st.cooldown_until) > Date.now();
       const pref = accountPrefs(cfg)[prefKey(a)];
+      const login = st.needs_login || (a.cli === "pi" && !piUsable(a, cfg)); // pi: not signed in, or its gates cannot hold
       return { cli: a.cli, name: a.name, label: pref?.label || undefined, priority: pref?.priority, auth: a.auth ?? (usesGateway(a) ? "api" : "oauth"), mode, identity: accountIdentity(a),
-        active: !!using && key(using) === key(a), state: !enabled(a, cfg) ? "off" : st.needs_login ? "login" : cool ? "cooldown" : "ok", until: cool ? st.cooldown_until : undefined };
+        active: !!using && key(using) === key(a), state: !enabled(a, cfg) ? "off" : login ? "login" : cool ? "cooldown" : "ok", until: cool ? st.cooldown_until : undefined };
     });
   });
 }

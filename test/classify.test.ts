@@ -100,4 +100,7 @@ test("a network Anthropic refuses is neither a login nor a quota problem", () =>
   const gw = "API Error: 503 No available accounts: no available accounts (request id: x). This is a server-side issue, usually temporary — try again in a moment.";
   expect(failureKind("agent returned no result block", gw)).toBe("gateway");
   expect(failureKind("agent returned no result block", "API Error: 529 overloaded")).toBe("tooling"); // quota wall: handled by failover
+  // Pi words the same outages differently (src/runner.ts keeps them out of the reply as ERROR lines)
+  for (const pi of ["ERROR: 503 Service Unavailable", "ERROR: fetch failed", "ERROR: read ECONNRESET"]) expect([pi, failureKind("agent returned no result block", pi)]).toEqual([pi, "gateway"]);
+  expect(failureKind("agent returned no result block", "ERROR: 529 overloaded")).toBe("tooling"); // quota wall: handled by failover
 });

@@ -4,6 +4,7 @@ import { FLAGS_PER_DAY } from "./briefing";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { codexMessage, codexTurnError } from "./codex-output";
 import { agyError, agyPrompt, agyResult } from "./agy-output";
+import { PI_HOOK_ENV, piFailure, piHookError, piMcpServers, piModel, piOneShot, piRetryError, piText, piTool, piToolEnd } from "./pi-output";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -172,9 +173,17 @@ export function sharedMcp(cfg: Cfg, env: Record<string, string | undefined> = pr
   return usableMcp(withOAuth(mcpServers((cfg as { mcp_servers?: unknown }).mcp_servers), env), env).use;
 }
 
+/** pi's gate hook (src/pi-gates.ts). It stays in the source tree: ROOT is the data directory, which syncs to the cloud. */
+export const PI_GATES = join(import.meta.dir, "pi-gates.ts");
+
 /** `mcpArgs`: the MCP flags of this run (see `mcpLaunch`); none when left out (status views, model lookups). */
 export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs: string[] = []): string[] {
   const c = cfg.clis?.[cli] ?? {};
+  if (cli === "pi" && Array.isArray(c.command)) {
+    // a custom pi command still loads the gates
+    const hooked = c.command.some((a: string, i: number) => (c.command[i - 1] === "-e" || c.command[i - 1] === "--extension") && String(a).endsWith("pi-gates.ts"));
+    return hooked ? [...c.command] : [...c.command, "-e", PI_GATES];
+  }
   if (Array.isArray(c.command)) return c.command;
   if (cli === "claude") {
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", c.permission_mode ?? "bypassPermissions"];
@@ -202,6 +211,14 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
     for (const dir of codexWritableDirs(homedir(), [...(cfg.resources?.work_dirs ?? []), ...(cfg.resources?.workspace_dir ? [cfg.resources.workspace_dir] : [])])) cmd.push("--add-dir", dir);
     if (c.model) cmd.push("--model", c.model);
     if (c.effort) cmd.push("--effort", String(c.effort));
+    return cmd;
+  }
+  if (cli === "pi") {
+    // pi: print mode with JSON events, the prompt on stdin, no approvals asked. Only the built-in MCP support and
+    // Noop's gate hook load; the hook reads the run's deny list and MCP servers from the file in NOOP_PI_HOOK.
+    const cmd = ["pi", "-p", "--mode", "json", "--no-session", "--no-extensions", "-e", "builtin:mcp", "-e", PI_GATES];
+    if (c.model) cmd.push("--model", String(c.model));
+    if (c.thinking) cmd.push("--thinking", String(c.thinking));
     return cmd;
   }
   throw new Error(`unknown cli ${cli}`);
@@ -255,7 +272,7 @@ export function stripImages(line: string): string {
 }
 
 /** A run that died before reaching the provider — no tokens spent, no tool ran, so it is safe to spawn again. */
-const UNREACHABLE = /Can't reach the API server|workspace routing discovery failed|connection_failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|getaddrinfo/i;
+const UNREACHABLE = /Can't reach the API server|workspace routing discovery failed|connection_failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|getaddrinfo|fetch failed/i;
 
 /** Marker for a quiet process that should use the bounded stall-retry path. */
 export const STALLED = "\n[stalled]";
@@ -265,27 +282,42 @@ export const RUN_LIMIT = "\n[run-limit]";
 /** The MCP flags and environment of one run. Keys (shared ones from the team, or this machine's own variables) never
  *  go on the command line: Claude reads a private 0600 file that is removed when the run ends, Codex gets them in its
  *  environment through its env indirections. */
-export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, string>): Promise<{ args: string[]; env: Record<string, string>; file?: string }> {
+export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, string>): Promise<{ args: string[]; env: Record<string, string>; file?: string; config?: string }> {
   if (Array.isArray(cfg.clis?.[cli]?.command)) return { args: [], env: {} };
   const env = { ...process.env, ...(secrets ?? await sharedSecrets(cfg)) };
   const list = sharedMcp(cfg, env);
   if (!list.length) return { args: [], env: {} };
   if (cli === "codex") return codexMcpLaunch(list, env);
   if (cli === "agy") return { args: [], env: {} }; // agy has no per-run MCP flag; it uses `agy mcp add` on each machine
+  if (cli === "pi") return { args: [], env: {}, config: claudeMcpConfig(list, env) }; // into the run's hook file (runAgent)
+  const file = runFile("mcp");
+  writeFileSync(file, claudeMcpConfig(list, env), { mode: 0o600 });
+  return { args: ["--mcp-config", file], env: {}, file };
+}
+
+/** A private file name for one run under ~/.noop/run, which is cleared of files a dead daemon left behind. */
+function runFile(kind: string): string {
   const dir = join(HOME_DIR, "run");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // a file left by a daemon that died mid-run: older than any run can last
   for (const f of readdirSync(dir)) try { const p = join(dir, f); if (Date.now() - statSync(p).mtimeMs > 86_400_000) rmSync(p, { force: true }); } catch {}
-  const file = join(dir, `mcp-${crypto.randomUUID()}.json`);
-  writeFileSync(file, claudeMcpConfig(list, env), { mode: 0o600 });
-  return { args: ["--mcp-config", file], env: {}, file };
+  return join(dir, `${kind}-${crypto.randomUUID()}.json`);
 }
 
 /** `retryEmpty` is internal: an empty completion gets exactly one rerun (see the end of the function). */
 export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cfg, logFile: string, gateOverride = false,
   extraEnv: Record<string, string> = {}, retryEmpty = true): Promise<string> {
-  const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined }));
+  const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined, config: undefined }));
   const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(cli === "claude" ? claudeAuthArgs(extraEnv) : [])]);
+  // pi: the account's model wins over the configured one; the gate hook reads this run's rules and MCP servers
+  let piHook: string | undefined;
+  if (cli === "pi") {
+    const model = extraEnv.NOOP_PI_MODEL, at = cmd.indexOf("--model");
+    if (model && at >= 0) cmd.splice(at, 2, "--model", model);
+    else if (model) cmd.push("--model", model);
+    piHook = runFile("pi-hook");
+    writeFileSync(piHook, JSON.stringify({ deny: claudeDisallowed(cfg, gateOverride), mcp: piMcpServers(mcp.config) }), { mode: 0o600 });
+  }
   // agy takes its prompt only as an argument: point it at a private copy that lives until the run ends
   let agyFile: string | undefined;
   if (cli === "agy" && !Array.isArray(cfg.clis?.agy?.command)) {
@@ -299,16 +331,14 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   const dir = cwd.replace(/^~/, homedir());
   // before the spawn: a throw after it would leave the agent running with no timeout, stall watch or drained pipes
   mkdirSync(P("logs", "runs"), { recursive: true });
+  // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
+  // NOOP_MODEL: the run's model, for signatures the agent's commands add (`noop slack reply`)
+  const env: Record<string, string | undefined> = { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", NOOP_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...mcp.env, ...extraEnv, HUB_DATA: ROOT };
+  if (piHook) { delete env.NOOP_PI_MODEL; env[PI_HOOK_ENV] = piHook; } // the model is on pi's command line already
   const input = promptStdin(prompt);
-  const proc = Bun.spawn(unshim(cmd), {
-    cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
-    // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
-    // NOOP_MODEL: the run's model, for signatures the agent's commands add (`noop slack reply`)
-    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", NOOP_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
-  });
+  const proc = Bun.spawn(unshim(cmd), { cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env });
   input.done();
-  if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true }); } catch {} });
-  if (agyFile) void proc.exited.finally(() => { try { rmSync(agyFile!, { force: true }); } catch {} });
+  for (const f of [mcp.file, agyFile, piHook]) if (f) void proc.exited.finally(() => { try { rmSync(f, { force: true }); } catch { /* already gone */ } });
   const tid = logFile.split("/").pop()!.match(/^([A-Z]-[\w]*?\d{4})-\d{10,}/)?.[1];
   if (tid) agentProcs.set(tid, proc);
   void proc.exited.then(() => { if (tid && agentProcs.get(tid) === proc) agentProcs.delete(tid); });
@@ -316,10 +346,14 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // what the agent is doing: every chunk of output is a sign of life; Claude's stream also names each step
   const codexJson = cli === "codex" && cmd.includes("--json");
   const agyJson = cli === "agy" && cmd.includes("stream-json");
-  const json = cmd.includes("stream-json") || codexJson;
+  const piJson = cli === "pi" && cmd.some((c, i) => c === "--mode" && cmd[i + 1] === "json");
+  const json = cmd.includes("stream-json") || codexJson || piJson;
   const act = { at: Date.now(), step: undefined as string | undefined, steps: 0, model: startModel(cli, cmd, extraEnv.CODEX_HOME) };
   const inFlight = new Map<string, string>(); // tool_use id → tool name, until its result comes back
   let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
+  // pi: provider retries count only when the run ends without a reply; a gate hook failure voids the whole run
+  const piRetries: string[] = [];
+  let piHookFailure: string | undefined;
   const touch = () => {
     act.at = Date.now();
     if (tid) agentActivity.set(tid, { at: new Date(act.at).toISOString(), step: act.step, steps: act.steps, model: act.model });
@@ -343,6 +377,22 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
       const failure = agyError(e);
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       if (e?.event && e.event !== "result") { act.step = String(e.event); act.steps++; }
+      return;
+    }
+    if (piJson) {
+      const model = piModel(e);
+      if (model) act.model = model;
+      const tool = piTool(e);
+      if (tool) { inFlight.set(tool.id, tool.name); act.step = toolStep(tool.name, tool.args); act.steps++; }
+      const ended = piToolEnd(e);
+      if (ended) inFlight.delete(ended);
+      const text = piText(e);
+      if (text) resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      const failure = piFailure(e);
+      if (failure && !turnErrors.includes(`ERROR: ${failure}\n`)) turnErrors += `ERROR: ${failure}\n`;
+      const retry = piRetryError(e);
+      if (retry && !piRetries.includes(retry)) piRetries.push(retry);
+      piHookFailure ??= piHookError(e);
       return;
     }
     if (e.type === "system" && e.subtype === "init" && e.model) act.model = String(e.model);
@@ -392,7 +442,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // a run that has gone quiet: no output at all, and nothing slow in flight (a sub-agent may work quietly for long)
   const sleepState = { lastActivity: act.at, lastTick: Date.now() };
   const watch = setInterval(() => {
-    const slow = [...inFlight.values()].some((n) => /^(Task|Agent)$/.test(n));
+    const slow = [...inFlight.values()].some((n) => (piJson ? /task|agent|subagent/i : /^(Task|Agent)$/).test(n));
     if (act.at > sleepState.lastActivity) sleepState.lastActivity = act.at;
     const quiet = stallCheck(sleepState, Date.now(), 30_000, stallMs);
     act.at = sleepState.lastActivity;
@@ -405,7 +455,14 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   if (tid) agentActivity.delete(tid);
   const logged = json ? raw.split("\n").map(stripImages).join("\n") : raw;
   writeFileSync(logFile, `$ ${cmd.join(" ")}\n(exit ${code})\n\n${logged}\n\n[stderr]\n${err}`);
+  if (piJson) {
+    if (code || !resultText?.trim()) for (const r of piRetries) if (!turnErrors.includes(`ERROR: ${r}\n`)) turnErrors += `ERROR: ${r}\n`;
+    // the gate hook threw or did not load: nothing the run reports can be trusted, so it has no result and fails
+    piHookFailure ??= err.split("\n").find((l) => l.includes("pi-gates.ts") && /error|fail/i.test(l))?.trim();
+    if (piHookFailure) { resultText = undefined; turnErrors += `ERROR: Noop gate hook failed: ${piHookFailure}\n`; }
+  }
   const out = json ? `${resultText ?? assistantText}${turnErrors}` : raw;
+  const exit = code || (piHookFailure ? 1 : 0);
   if (timedOut) return `${out}${RUN_LIMIT} hit the ${Math.round(timeoutMs / 60_000)}-minute work limit${act.step ? `; last step: ${act.step}` : ""}`;
   if (stalled) return `${out}${STALLED} no output for ${Math.round(stallMs / 60_000)} minutes${act.step ? `; last step: ${act.step}` : ""}`;
   // A provider occasionally answers with an empty completion (no text, no tool call, exit 0) and Claude Code's own
@@ -426,7 +483,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
     writeFileSync(logFile, `${first}\n\n[retried after ${why}]\n${readFileSync(logFile, "utf8")}`); // keep both attempts
     return again;
   }
-  return out + (code ? `\n[exit ${code}] ${err.slice(-2000)}` : "");
+  return out + (exit ? `\n[exit ${exit}] ${err.slice(-2000)}` : "");
 }
 
 export function parseResult(out: string): Result {
@@ -498,23 +555,32 @@ function repairJson(json: string): string {
 
 /** The models that route each owner message, fastest first: a choice made within seconds, not a judgement.
  * `[router] cli/model` in config.toml puts one first; the others are fallbacks when its CLI is missing or fails. */
-const ROUTERS = [{ cli: "claude", model: "claude-haiku-5-5" }, { cli: "codex", model: "gpt-6-luna" }];
+const ROUTERS = [{ cli: "claude", model: "claude-haiku-5-5" }, { cli: "codex", model: "gpt-6-luna" }, { cli: "pi", model: "" }];
+
+/** The model a pi account runs: the account's own (`model = "provider/id"`), else the configured one, else pi's default.
+ *  It goes on pi's command line, so it is taken out of the environment pi gets. */
+function piCall(env: Record<string, string>, model: string | undefined, thinking: string | undefined): { cmd: string[]; env: Record<string, string> } {
+  const { NOOP_PI_MODEL: own, ...rest } = env;
+  return { cmd: piOneShot(own || model || undefined, thinking), env: rest };
+}
 
 /** One quick structured call for routing (the fastest model available); null when none answered.
  * Uses `onAccounts` so shared keys (Settings → Claude) and account failover apply here just as in chat and judge. */
 export async function quickAsk(prompt: string, cfg: Cfg, logFile: string): Promise<any> {
-  // the router and judge are one-shot calls built for claude/codex; an agy setting there would spawn codex under agy's account
-  const own = cfg.router?.cli === "claude" || cfg.router?.cli === "codex" ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
+  // claude, codex or pi (agy has no one-shot mode here; an agy setting there would spawn codex under agy's account)
+  const own = ["claude", "codex", "pi"].includes(cfg.router?.cli) ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
   let log = "";
   let result: any = null;
   for (const r of [...own, ...ROUTERS.filter((x) => x.cli !== own[0]?.cli)]) {
     if (!Bun.which(r.cli)) continue;
-    const model = r.model || (r.cli === "claude" ? "claude-haiku-5-5" : "gpt-6-luna");
+    const fastest: Record<string, string> = { claude: "claude-haiku-5-5", codex: "gpt-6-luna", pi: String(cfg.clis?.pi?.model ?? "") };
+    const model = r.model || fastest[r.cli];
     result = await onAccounts(cfg, r.cli, async (a) => {
-      const env = accountEnv(a);
-      const cmd = r.cli === "claude"
-        ? ["claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", ...(model ? ["--model", model] : []), ...claudeAuthArgs(env)]
-        : ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", ...(model ? ["-m", model] : []), "-c", 'model_reasoning_effort="low"', "-"];
+      const own = accountEnv(a);
+      const { cmd, env } = r.cli === "pi" ? piCall(own, model, String(cfg.router?.thinking ?? "off")) // routing is a quick choice
+        : { env: own, cmd: r.cli === "claude"
+          ? ["claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", ...(model ? ["--model", model] : []), ...claudeAuthArgs(own)]
+          : ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", ...(model ? ["-m", model] : []), "-c", 'model_reasoning_effort="low"', "-"] };
       const input = promptStdin(prompt);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
@@ -538,18 +604,20 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string): Promi
  * returned nothing and each card reached the owner as a judge "error" (D-J0079 onward, 2026-11-27). When every account
  * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling. */
 export async function ask(prompt: string, cfg: Cfg, logFile: string): Promise<any> {
-  const primary = cfg.judge?.cli === "codex" ? "codex" : "claude";
-  const fallbacks = ["claude", "codex"].filter((c) => c !== primary && Bun.which(c));
+  const primary = cfg.judge?.cli === "codex" || cfg.judge?.cli === "pi" ? cfg.judge.cli : "claude";
+  const fallbacks = ["claude", "codex", "pi"].filter((c) => c !== primary && Bun.which(c));
   const clis = Bun.which(primary) || !fallbacks.length ? [primary, ...fallbacks] : fallbacks;
   let log = "";
   let result: any = null;
   for (const cli of clis) {
     result = await onAccounts(cfg, cli, async (a) => {
-      const env = accountEnv(a);
-      const model = cli === primary && cfg.judge?.model ? cfg.judge.model : "claude-opus-5-5";
-      const cmd = cli === "claude"
-        ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...claudeAuthArgs(env)]
-        : ["codex", "exec", "--skip-git-repo-check", "-"];
+      const own = accountEnv(a);
+      const fallbackModel: Record<string, string> = { claude: "claude-opus-5-5", codex: "claude-opus-5-5", pi: String(cfg.clis?.pi?.model ?? "") };
+      const model = cli === primary && cfg.judge?.model ? String(cfg.judge.model) : fallbackModel[cli];
+      const { cmd, env } = cli === "pi" ? piCall(own, model, cfg.judge?.thinking ? String(cfg.judge.thinking) : undefined)
+        : { env: own, cmd: cli === "claude"
+          ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...claudeAuthArgs(own)]
+          : ["codex", "exec", "--skip-git-repo-check", "-"] };
       const input = promptStdin(prompt);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
