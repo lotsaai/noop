@@ -14,7 +14,7 @@ import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
 import { join, relative } from "node:path";
 import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, localTimeZone, locked, now, readDoc, today, unshim, writeDoc } from "./core";
-import { piFailure, piText } from "./pi-output";
+import { piExtensions, piFailure, piText } from "./pi-output";
 import { forgeCli, giteaState } from "./forge";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, TASK_DIRS, runTool, toolsFor, writeOp } from "../cloud/src/tools";
 
@@ -293,12 +293,12 @@ export class ClaudeModel implements Model {
 /** `pi --mode rpc`: one process per conversation, each turn one `prompt` command; the reply is the last assistant message
  *  once pi settles. No tools, no extensions, none of the machine's own pi setup: the brain's JSON reply is its tool use. */
 export class PiProcessModel implements Model {
-  constructor(private model?: string, private thinking = "off", private timeoutMs = 45_000, private account?: Account) {}
+  constructor(private model?: string, private thinking = "off", private timeoutMs = 45_000, private account?: Account, private ext: string[] = []) {}
   async open(system: string) {
     mkdirSync(BRAIN_DIR, { recursive: true });
     const { NOOP_PI_MODEL: own, ...env } = this.account ? accountEnv(this.account) : {};
     const model = own || this.model;
-    const proc = Bun.spawn(unshim(["pi", "--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-skills", "--no-prompt-templates",
+    const proc = Bun.spawn(unshim(["pi", "--mode", "rpc", "--no-session", "--no-extensions", ...this.ext, "--no-tools", "--no-skills", "--no-prompt-templates",
       "--no-context-files", "--thinking", this.thinking, ...(model ? ["--model", model] : []), "--system-prompt", system]),
     { cwd: BRAIN_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...env } });
     const stdin = proc.stdin as import("bun").FileSink;
@@ -355,7 +355,7 @@ export class PiModel implements Model {
   async open(system: string) {
     const cfg = loadConfig();
     const models: Model[] = accounts(cfg, "pi").filter(usable).map((a) => ({ open: async (prompt: string) => {
-      const session = await new PiProcessModel(this.model, this.thinking, this.timeoutMs, a).open(prompt);
+      const session = await new PiProcessModel(this.model, this.thinking, this.timeoutMs, a, piExtensions(cfg.clis?.pi?.extensions)).open(prompt);
       return {
         close: () => session.close(),
         send: async (text: string) => {

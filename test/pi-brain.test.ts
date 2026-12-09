@@ -108,7 +108,8 @@ test.skipIf(posix)("the medic runs on pi with Noop's gate hook and its own deny 
   const res = await withPath(fake.bin, () => medic("pi-only machine broke", { clis: { pi: { model: "zai/medic-1" } } } as any));
   expect(res).toMatchObject({ fixed: true, summary: "fine" });
   const call = fake.calls().find((c) => c.argv.includes("json"));
-  expect(call.argv).toEqual(expect.arrayContaining(["--no-extensions", "--model", "zai/medic-1"]));
+  expect(call.argv).toEqual(expect.arrayContaining(["--model", "zai/medic-1"]));
+  expect(call.argv).not.toContain("--no-extensions"); // the machine's own pi setup, as Claude's medic
   expect(call.argv.find((a: string) => a.endsWith("pi-gates.ts"))).toBeTruthy();
   expect(call.hookContent.deny).toContain("Bash(git push --force:*)");
   expect(existsSync(call.hook)).toBe(false);

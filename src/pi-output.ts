@@ -3,7 +3,25 @@
 // call, `auto_retry_start`/`_end` a provider retry, and `extension_error` a failure inside an extension. A failed turn
 // ends with `stopReason: "error"` and its reason in `errorMessage`, which must reach classify() so the account is
 // parked or the run fails over. The gate hook itself is src/pi-gates.ts.
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 export { PI_HOOK_ENV, unenforceable as unenforceableOnPi } from "./pi-gates";
+
+export const piAgentDir = () => process.env.PI_CODING_AGENT_DIR?.replace(/^~/, homedir()) || join(homedir(), ".pi", "agent");
+
+/** `[clis.pi] extensions`: the owner's chosen pi extensions, named as `pi list` shows them (`npm:pkg`, `git:host/path`)
+ *  or by path, as `-e <dir>` flags (pi's -e takes no npm:/git: source). One not installed on this machine is left out. */
+export function piExtensions(list: unknown, agentDir = piAgentDir()): string[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((s) => {
+    const spec = String(s);
+    const path = spec.startsWith("npm:") ? join(agentDir, "npm", "node_modules", spec.slice(4).replace(/(?<=.)@[^/]*$/, ""))
+      : spec.startsWith("git:") ? join(agentDir, "git", spec.slice(4).replace(/@[^/]*$/, ""))
+      : spec.replace(/^~(?=\/|$)/, homedir());
+    return existsSync(path) ? ["-e", path] : [];
+  });
+}
 
 const assistant = (e: any) => (e?.type === "message_start" || e?.type === "message_end") && e.message?.role === "assistant" ? e.message : undefined;
 
@@ -67,9 +85,9 @@ export function piMessages(raw: string): string {
 }
 
 /** A one-shot pi call for the router and the judge: the prompt on stdin, the final reply as plain text on stdout, no
- *  tools, and none of the machine's own pi setup (extensions, skills, prompt templates, AGENTS.md). */
-export function piOneShot(model?: string, thinking?: string): string[] {
-  return ["pi", "-p", "--no-session", "--no-extensions", "--no-tools", "--no-skills", "--no-prompt-templates", "--no-context-files",
+ *  tools, and none of the machine's own pi setup (skills, prompt templates, AGENTS.md) but the chosen extensions `ext`. */
+export function piOneShot(model?: string, thinking?: string, ext: string[] = []): string[] {
+  return ["pi", "-p", "--no-session", "--no-extensions", ...ext, "--no-tools", "--no-skills", "--no-prompt-templates", "--no-context-files",
     ...(thinking ? ["--thinking", thinking] : []), ...(model ? ["--model", model] : [])];
 }
 

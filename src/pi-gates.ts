@@ -97,8 +97,8 @@ export default function (pi: Pi) {
   });
   if ("error" in hook) return;
   for (const [name, config] of Object.entries(hook.mcp)) {
-    // Claude Code declares every MCP tool to the model. pi hides them behind its `codemode` tool by default, and
-    // --no-extensions does not load that, so the owner's servers are declared directly here instead.
+    // Claude Code declares every MCP tool to the model. pi hides them behind its `codemode` tool by default, which a
+    // run may not load, so the owner's servers are declared directly here instead.
     const entry = config && typeof config === "object" && !Array.isArray(config) ? { exposure: "direct", ...config } : config;
     try { pi.registerMcpServer(name, entry); } catch (e) { console.error(`Noop: MCP server "${name}" was not added: ${e instanceof Error ? e.message : e}`); }
   }

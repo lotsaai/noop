@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { piFailure, piHookError, piMessages, piModel, piRetryError, piText } from "../src/pi-output";
+import { piExtensions, piFailure, piHookError, piMessages, piModel, piOneShot, piRetryError, piText } from "../src/pi-output";
 import { PI_GATES, cliCommand, parseResult, runAgent } from "../src/runner";
 import { type Account, type PiProbe, accountEnv, allAccounts, classify, loginHint, pendingLoginIds, piUsable, reportFailure, usable } from "../src/accounts";
 import { claudeDisallowed } from "../src/gates";
@@ -45,12 +45,28 @@ test("only an error raised inside the gate hook's tool_call handler voids a run"
   expect(piHookError({ ...base, event: "tool_call", extensionPath: "/other/ext.ts", error: "boom" })).toBeUndefined();
 });
 
-test("pi command: print mode with JSON, only the MCP built-in and the gate hook, then model and thinking", () => {
-  const cmd = cliCommand("pi", { clis: { pi: { model: "zai/glm-5.4", thinking: "high" } } } as any);
-  expect(cmd).toEqual(["pi", "-p", "--mode", "json", "--no-session", "--no-extensions", "-e", "builtin:mcp", "-e", PI_GATES, "--model", "zai/glm-5.4", "--thinking", "high"]);
+test("pi command: print mode with JSON and the machine's own pi setup, plus the MCP built-in and the gate hook", () => {
+  const cmd = cliCommand("pi", { clis: { pi: { model: "zai/glm-5.4", thinking: "high", extensions: ["/only/router"] } } } as any);
+  expect(cmd).toEqual(["pi", "-p", "--mode", "json", "--no-session", "-e", "builtin:mcp", "-e", PI_GATES, "--model", "zai/glm-5.4", "--thinking", "high"]);
   expect(PI_GATES.endsWith(join("src", "pi-gates.ts"))).toBe(true);
   expect(AGENT_CLIS).toContain("pi");
   expect(cliName("pi")).toBe("Pi");
+});
+
+test("router/judge/chat extensions: the chosen installed ones, as paths; missing ones are left out", () => {
+  const dir = mkdtempSync(join(tmpdir(), "noop-pi-agent-"));
+  for (const p of ["npm/node_modules/pi-ollama-cloud", "npm/node_modules/@me/pi-x", "git/github.com/me/ext", "local"]) mkdirSync(join(dir, p), { recursive: true });
+  expect(piExtensions(["npm:pi-ollama-cloud", "npm:@me/pi-x@1.2.0", "git:github.com/me/ext@v1", join(dir, "local"), "npm:not-installed"], dir)).toEqual([
+    "-e", join(dir, "npm/node_modules/pi-ollama-cloud"), "-e", join(dir, "npm/node_modules/@me/pi-x"), "-e", join(dir, "git/github.com/me/ext"), "-e", join(dir, "local")]);
+  expect(piExtensions(undefined, dir)).toEqual([]);
+  expect(piOneShot("ollama-cloud/glm-5.4", undefined, ["-e", "/x"])).toContain("/x");
+});
+
+test("a model from an extension's provider is usable when that provider has a stored sign-in", () => {
+  const auth = join(mkdtempSync(join(tmpdir(), "noop-pi-ext-auth-")), "auth.json");
+  writeFileSync(auth, JSON.stringify({ "ollama-cloud": { type: "api_key" } }));
+  expect(piUsable({ cli: "pi", name: "oc", dir: "", model: "ollama-cloud/ext-1" }, {}, probe("invalid", { authFile: auth }).probe)).toBe(true);
+  expect(piUsable({ cli: "pi", name: "oc", dir: "", model: "other/ext-2" }, {}, probe("invalid", { authFile: auth }).probe)).toBe(false);
 });
 
 test("a custom pi command keeps the gate hook", () => {

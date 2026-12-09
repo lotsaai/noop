@@ -57,6 +57,7 @@ model = "claude-opus-5-5"
 # model = "provider/id"
 # thinking = "medium"
 # preamble = "/skill:poteto-mode"
+# extensions = ["npm:pi-ollama-cloud"] # tasks load this machine's whole pi setup; router, judge and chat load only these (e.g. your model's provider)
 
 [autonomy]
 level = "onboarding"                  # onboarding → assisted → autonomous. Only the owner changes this

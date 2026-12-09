@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, failoverAllowed, hm, hostName, journal, setBeatAccounts, unshim, HOME_DIR } from "./core";
 import { claudeDisallowed } from "./gates";
-import { unenforceableOnPi } from "./pi-output";
+import { piAgentDir, unenforceableOnPi } from "./pi-output";
 import { notify } from "./notify";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 
@@ -70,7 +70,7 @@ const PI_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ZAI_API_KEY", "GEMINI_A
 export type PiProbe = { which: (bin: string) => string | null; check: (model: string) => string; env: Record<string, string | undefined>; authFile: string };
 const piProbe = (): PiProbe => ({
   which: (bin) => Bun.which(bin), check: piAuthCheck, env: process.env,
-  authFile: join(process.env.PI_CODING_AGENT_DIR?.replace(/^~/, homedir()) || join(homedir(), ".pi", "agent"), "auth.json"),
+  authFile: join(piAgentDir(), "auth.json"),
 });
 /** `pi auth check` for a model: "ready", "not_ready" or "invalid" (no model call, no token refresh). */
 function piAuthCheck(model: string): string {
@@ -90,13 +90,19 @@ export function piUsable(a: Account, cfg: Cfg, probe: PiProbe = piProbe()): bool
   if (a.model) {
     const hit = piChecked.get(a.model);
     if (hit && Date.now() - hit.at < 5 * 60_000) return hit.ready;
-    const ready = probe.check(a.model) === "ready";
+    const status = probe.check(a.model);
+    // `pi auth check` loads no extensions, so a provider one adds is "invalid" there: its stored sign-in stands in
+    const ready = status === "ready" || (status === "invalid" && piSignIns(probe.authFile).includes(a.model.split("/")[0]));
     piChecked.set(a.model, { at: Date.now(), ready });
     return ready;
   }
   if (!a.default) return false; // a named pi account is a model
   if (PI_KEYS.some((k) => probe.env[k])) return true;
-  try { return Object.keys(JSON.parse(readFileSync(probe.authFile, "utf8")) ?? {}).length > 0; } catch { return false; }
+  return piSignIns(probe.authFile).length > 0;
+}
+/** The providers with a sign-in or key stored in pi's auth.json. */
+function piSignIns(file: string): string[] {
+  try { return Object.keys(JSON.parse(readFileSync(file, "utf8")) ?? {}); } catch { return []; }
 }
 
 /** Once a day per rule set: why Pi does not run here. */

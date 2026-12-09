@@ -4,7 +4,7 @@ import { FLAGS_PER_DAY } from "./briefing";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { codexMessage, codexTurnError } from "./codex-output";
 import { agyError, agyPrompt, agyResult } from "./agy-output";
-import { PI_HOOK_ENV, piFailure, piHookError, piMcpServers, piModel, piOneShot, piRetryError, piText, piTool, piToolEnd } from "./pi-output";
+import { PI_HOOK_ENV, piExtensions, piFailure, piHookError, piMcpServers, piModel, piOneShot, piRetryError, piText, piTool, piToolEnd } from "./pi-output";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -239,9 +239,10 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
     return cmd;
   }
   if (cli === "pi") {
-    // pi: print mode with JSON events, the prompt on stdin, no approvals asked. Only the built-in MCP support and
-    // Noop's gate hook load; the hook reads the run's deny list and MCP servers from the file in NOOP_PI_HOOK.
-    const cmd = ["pi", "-p", "--mode", "json", "--no-session", "--no-extensions", "-e", "builtin:mcp", "-e", PI_GATES];
+    // pi: print mode with JSON events, the prompt on stdin, no approvals asked. The machine's own pi setup loads, as
+    // Claude's and Codex's do, plus the built-in MCP support (a setup may turn it off) and Noop's gate hook, which
+    // reads the run's deny list and MCP servers from the file in NOOP_PI_HOOK.
+    const cmd = ["pi", "-p", "--mode", "json", "--no-session", "-e", "builtin:mcp", "-e", PI_GATES];
     if (c.model) cmd.push("--model", String(c.model));
     if (c.thinking) cmd.push("--thinking", String(c.thinking));
     return cmd;
@@ -592,9 +593,9 @@ const ROUTERS = [{ cli: "claude", model: "claude-haiku-5-5" }, { cli: "codex", m
 
 /** The model a pi account runs: the account's own (`model = "provider/id"`), else the configured one, else pi's default.
  *  It goes on pi's command line, so it is taken out of the environment pi gets. */
-function piCall(env: Record<string, string>, model: string | undefined, thinking: string | undefined): { cmd: string[]; env: Record<string, string> } {
+function piCall(env: Record<string, string>, model: string | undefined, thinking: string | undefined, cfg: Cfg): { cmd: string[]; env: Record<string, string> } {
   const { NOOP_PI_MODEL: own, ...rest } = env;
-  return { cmd: piOneShot(own || model || undefined, thinking), env: rest };
+  return { cmd: piOneShot(own || model || undefined, thinking, piExtensions(cfg.clis?.pi?.extensions)), env: rest };
 }
 
 /** One quick structured call for routing (the fastest model available); null when none answered.
@@ -610,7 +611,7 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string): Promi
     const model = r.model || fastest[r.cli];
     result = await onAccounts(cfg, r.cli, async (a) => {
       const own = accountEnv(a);
-      const { cmd, env } = r.cli === "pi" ? piCall(own, model, String(cfg.router?.thinking ?? "off")) // routing is a quick choice
+      const { cmd, env } = r.cli === "pi" ? piCall(own, model, String(cfg.router?.thinking ?? "off"), cfg) // routing is a quick choice
         : { env: own, cmd: r.cli === "claude"
           ? ["claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", ...(model ? ["--model", model] : []), ...claudeAuthArgs(own)]
           : ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", ...(model ? ["-m", model] : []), "-c", 'model_reasoning_effort="low"', "-"] };
@@ -647,7 +648,7 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string): Promise<an
       const own = accountEnv(a);
       const fallbackModel: Record<string, string> = { claude: "claude-opus-5-5", codex: "claude-opus-5-5", pi: String(cfg.clis?.pi?.model ?? "") };
       const model = cli === primary && cfg.judge?.model ? String(cfg.judge.model) : fallbackModel[cli];
-      const { cmd, env } = cli === "pi" ? piCall(own, model, cfg.judge?.thinking ? String(cfg.judge.thinking) : undefined)
+      const { cmd, env } = cli === "pi" ? piCall(own, model, cfg.judge?.thinking ? String(cfg.judge.thinking) : undefined, cfg)
         : { env: own, cmd: cli === "claude"
           ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...claudeAuthArgs(own)]
           : ["codex", "exec", "--skip-git-repo-check", "-"] };
