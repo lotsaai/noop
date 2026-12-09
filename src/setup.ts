@@ -1,9 +1,9 @@
 // hub init / install / update — out-of-the-box setup and self-update.
 import { $ } from "bun";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
-import { type Cfg, CODE, DATA, HOME_DIR, P, isCloudDeployHost } from "./core";
+import { type Cfg, CODE, DATA, HOME_DIR, L, P, isCloudDeployHost } from "./core";
 import { machineName } from "./machine";
 import { sample } from "./resources";
 
@@ -528,4 +528,48 @@ export async function stopService(): Promise<boolean> {
   if (r.exitCode !== 0) { console.log(`✗ could not stop noop: ${r.stderr.toString().trim()}`); return false; }
   console.log("✓ noop stopped. Start it again with: noop start");
   return true;
+}
+
+export type Comeback = "service" | "start" | "spawn";
+
+/** Who starts the next daemon after a voluntary exit (self-update, `noop restart`), strongest first. A service manager
+ *  restarts only a daemon it started itself: systemd Restart=always and launchd KeepAlive follow the unit's own process, and
+ *  Task Scheduler repeats the task every minute. A daemon started another way (in a terminal) has the installed service started
+ *  for it, and with no installed service starts a successor of its own code. galileo ran like that on 2026-12-09: its 08:18
+ *  self-update exit left the fleet without a daemon for 2h28 (noop.service inactive, NRestarts=0). */
+export function comebackPlan(st: ServiceState, pid = process.pid, ppid = process.ppid): Comeback[] {
+  // launchd's pid is the plist's caffeinate wrapper on macOS; the daemon is its child
+  if (st.manager === "schtasks" || (st.pid && (st.pid === pid || st.pid === ppid))) return ["service"];
+  return st.manager && st.installed ? ["start", "spawn"] : ["spawn"];
+}
+
+/** For a voluntary exit: start the next daemon by the first way that works in comebackPlan and tell `say` what took over.
+ *  False when nothing could: the caller then keeps running, because an exited daemon leaves its host silent. */
+export async function handOver(say: (line: string) => void): Promise<boolean> {
+  const st = await serviceState();
+  const failed: string[] = [];
+  for (const step of comebackPlan(st)) {
+    if (step === "service") return true;
+    if (step === "start") {
+      if (await startService()) {
+        say(L(`↻ this daemon was not started by ${st.manager}; the installed service starts the next one`, `↻ 这个 daemon 不是由 ${st.manager} 启动的；改由已安装的服务启动下一个`));
+        return true;
+      }
+      failed.push(`${SERVICE} did not start under ${st.manager}`);
+    } else {
+      try {
+        mkdirSync(join(DATA, "logs"), { recursive: true });
+        const log = openSync(join(DATA, "logs", "daemon.log"), "a"); // where the launchd and Task Scheduler services log too
+        const proc = Bun.spawn([process.execPath, join(CODE, "src", "cli.ts"), "start", "--foreground"],
+          { stdin: "ignore", stdout: log, stderr: log, detached: true, windowsHide: true });
+        closeSync(log);
+        proc.unref();
+        say(L(`↻ ${failed.length ? `the service could not take over (${failed[0]})` : "no service is installed here"}; a detached successor (pid ${proc.pid}) continues`,
+          `↻ ${failed.length ? `服务无法接管（${failed[0]}）` : "这里没有安装服务"}；由脱离终端的后继进程（pid ${proc.pid}）继续`));
+        return true;
+      } catch (e) { failed.push(`a detached successor: ${String((e as Error)?.message ?? e)}`); }
+    }
+  }
+  say(L(`⚠️ nothing can start the next daemon (${failed.join("; ")}); this one keeps running`, `⚠️ 无法启动下一个 daemon（${failed.join("；")}）；当前进程继续运行`));
+  return false;
 }

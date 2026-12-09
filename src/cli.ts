@@ -19,7 +19,7 @@ import { backoffMinutes, CHECKED_FALLBACK_MIN, HOLD_MAX_HOURS, holdForVerificati
 import { allowedParallel, budget, canRunHeavy, ensureDisk, pressureOf, sample } from "./resources";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
-import { init, install, selfUpdate, serviceState, startService, stopService } from "./setup";
+import { handOver, init, install, selfUpdate, serviceState, startService, stopService } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { computeMetrics } from "./metrics";
 import { writeUsageReport } from "./usage-report";
@@ -618,12 +618,21 @@ export function restartAllowed(force = false, file = LAST_RESTART(), t = Date.no
   if (force) return true;
   try { return t - Date.parse(readFileSync(file, "utf8").trim()) >= minGapMs; } catch { return true; }
 }
-async function drainAndExit(why: string, host: string) {
+async function drainAndExit(why: "stop" | "restart" | "self-update", host: string) {
   if (draining) return;
   draining = true;
   if (running) console.log(`${why}: waiting for ${running} running task(s) to finish`);
   // `running` covers each task from claim until its agent process exited and its result was committed
   while (running > 0 || inflight.size > 0) { await Bun.sleep(3000); await Promise.allSettled([...inflight]); }
+  // The service manager restarts only a daemon it started itself. One started in a terminal hands over to the installed
+  // service or to a successor first; when neither is possible it keeps running, because an exited daemon leaves its host
+  // without one (galileo, 2026-12-09: 2h28 after a self-update exit).
+  if (why !== "stop" && !(await handOver((line) => journal(host, line)))) {
+    const u = updateState();
+    if (u?.state === "waiting") setUpdateState({ at: u.at, state: "failed", detail: L("Still running: nothing could start the next daemon", "仍在运行：无法启动下一个 daemon"), from: u.from });
+    draining = false;
+    return;
+  }
   try {
     mkdirSync(P("logs"), { recursive: true });
     writeFileSync(LAST_RESTART(), new Date().toISOString());
