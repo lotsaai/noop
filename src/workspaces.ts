@@ -21,6 +21,15 @@ export const workspaceRoot = (cfg: Cfg, home = homedir()): string =>
 /** Folder name of a task's worktree: "<repo>-<task id>", e.g. nsh-T-11390. */
 export const workspaceName = (repo: string, id: string): string => `${basename(expand(repo))}-${id}`;
 
+/** Where a task's `repo` is on disk: the path itself, or, when no such path exists, that folder under the owner's
+ *  `[resources].work_dirs` ("huacnlee/noop" → ~/github/huacnlee/noop). A short name used to give the task an empty
+ *  folder and a prompt that called it a worktree, with no journal line (2026-12-09). */
+export function repoPath(repo: string, cfg: Cfg, home = homedir()): string {
+  const p = expand(repo, home);
+  if (existsSync(p)) return p;
+  return (cfg.resources?.work_dirs ?? ["~/work"]).map((d: string) => join(expand(d, home), repo)).find((d: string) => existsSync(join(d, ".git"))) ?? p;
+}
+
 /** The directory a task runs in. A repo task gets a git worktree of that repo under the workspace root, detached at the
  *  remote's default branch (or the checkout's HEAD when there is no remote), so the agent starts clean and makes its
  *  own branch. A task that resumes finds the worktree it already had. When no worktree can be made, the task still runs
@@ -28,7 +37,7 @@ export const workspaceName = (repo: string, id: string): string => `${basename(e
 export async function taskWorkspace(meta: { id: string; repo?: string } | Record<string, string>, cfg: Cfg, fallback: string,
   log: (line: string) => void = () => {}): Promise<string> {
   if (!meta.repo) return fallback;
-  const repo = expand(meta.repo);
+  const repo = repoPath(meta.repo, cfg);
   const root = workspaceRoot(cfg);
   if (within(repo, root)) return repo; // already a Noop workspace
   const dir = join(root, workspaceName(repo, meta.id));
@@ -41,7 +50,7 @@ export async function taskWorkspace(meta: { id: string; repo?: string } | Record
     const add = await $`git -C ${repo} worktree add --detach ${dir} ${base}`.quiet().nothrow();
     if (add.exitCode === 0) return dir;
     log(`worktree add failed for ${repo}: ${add.stderr.toString().trim().split("\n").pop()}`);
-  }
+  } else log(`no git repository at ${repo} (repo: ${meta.repo}); the task runs in an empty folder`);
   mkdirSync(dir, { recursive: true });
   return dir;
 }

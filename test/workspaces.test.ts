@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { $ } from "bun";
 import { workspaceNote } from "../src/runner";
 import { strayWorkspaces, taskWorkspace, workspaceName } from "../src/workspaces";
-
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
 async function repoIn(dir: string): Promise<string> {
@@ -42,6 +41,22 @@ test("when no worktree can be made the task still runs under the workspace root"
   const dir = await taskWorkspace({ id: "T-3", repo: notRepo }, cfg, "/hub");
   expect(dir).toBe(join(home, ".noop", "work", workspaceName(notRepo, "T-3")));
   expect(existsSync(dir)).toBe(true);
+});
+
+test("a repo named by its folder under work_dirs gets its worktree; a repo found nowhere is said", async () => {
+  const home = tmp("noop-ws-");
+  const repo = await repoIn(join(home, "github", "huacnlee", "noop"));
+  const cfg = { resources: { work_dirs: [join(home, "github")], workspace_dir: join(home, ".noop", "work") } };
+  const lines: string[] = [];
+  const dir = await taskWorkspace({ id: "T-4", repo: "huacnlee/noop" }, cfg, "/hub", (l) => lines.push(l));
+  expect(dir).toBe(join(home, ".noop", "work", "noop-T-4"));
+  expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("x");
+  expect(lines).toEqual([]);
+  lines.length = 0;
+  expect(await taskWorkspace({ id: "T-5", repo: "nope/nope" }, cfg, "/hub", (l) => lines.push(l))).toBe(join(home, ".noop", "work", "nope-T-5"));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain("no git repository at");
+  expect(lines[0]).toContain("(repo: nope/nope)");
 });
 
 test("strayWorkspaces lists worktrees and task folders left next to or inside the owner's repos", async () => {
