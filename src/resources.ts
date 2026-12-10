@@ -358,9 +358,6 @@ const ghPrHeads: PrHeads = async (dir, branch) => {
   const repo = repoFromRemote(url);
   if (!repo) return []; // a local path has no PRs to ask about
   const { cli, R } = forgeCli(repo), gitea = cli === "gt";
-  const key = `${url}#${branch}`;
-  let cache: Record<string, [string, string][]> = {};
-  try { cache = JSON.parse(readFileSync(prCachePath(), "utf8")); } catch {}
   const prs: { state: string; headRefOid: string }[] = [];
   const num = branch.match(/^pr-?(\d+)$/i)?.[1];
   const q = async (args: string[]) => {
@@ -385,6 +382,9 @@ const ghPrHeads: PrHeads = async (dir, branch) => {
   const done = prs.filter((p) => p.state === "MERGED" || p.state === "CLOSED").map((p): [string, string] => [p.state, p.headRefOid]);
   // Gitea moves refs/pull/N/head when a closed PR is reopened and force-pushed, so its heads are never cached
   if (gitea) return done;
+  const key = `${url}#${branch}`;
+  let cache: Record<string, [string, string][]> = {};
+  try { cache = JSON.parse(readFileSync(prCachePath(), "utf8")); } catch {}
   if (done.length) {
     cache[key] = done;
     try { writeFileSync(prCachePath(), JSON.stringify(cache)); } catch {}
