@@ -22,6 +22,7 @@ describe("parsePrRef", () => {
     expect(parsePrRef("12", "longbridge/nsh")).toEqual({ repo: "longbridge/nsh", number: 12 });
     expect(parsePrRef("12")).toBeNull();
     expect(parsePrRef("github.com/o/r/pull/4")).toEqual({ repo: "o/r", number: 4 });
+    expect(parsePrRef("http://github.com/o/r/pull/4")).toEqual({ repo: "o/r", number: 4 });
   });
   test("Gitea refs keep their host; GitHub keys stay owner/repo", () => {
     const want = { repo: "code.lotsa.ai/lotsa-deal/plumbing.lotsa.deal", number: 7 };

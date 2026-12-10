@@ -27,7 +27,7 @@ export const agentMergeRepos = (cfg: Cfg): string[] => [...new Set([...repoList(
 /** `https://github.com/o/r/pull/12`, `o/r#12`, or `12` with `-R o/r`; on Gitea `https://host/o/r/pulls/12`,
  *  `host/o/r#12`, or `12` with `-R host/o/r`. */
 export function parsePrRef(ref: string, repo?: string): { repo: string; number: number } | null {
-  const [link] = prLinks(ref.replace(/^(?=(?:www\.)?github\.com\/)/i, "https://")); // `noop pr merge github.com/o/r/pull/N` always worked
+  const [link] = prLinks(ref.replace(/^(?:http:\/\/)?(?=(?:www\.)?github\.com\/)/i, "https://")); // `noop pr merge github.com/o/r/pull/N` and http:// links always worked
   if (link) return { repo: link.repo.toLowerCase(), number: link.number };
   const short = ref.match(/^((?:[\w.-]+\/)?[\w.-]+\/[\w.-]+)#(\d+)$/);
   if (short) return { repo: short[1].toLowerCase(), number: Number(short[2]) };

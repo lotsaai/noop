@@ -441,3 +441,31 @@ test("gitWork treats broken worktrees as files and merged or closed PR branches 
     expect(await gitWork(orphan, async () => [])).toBe("files");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("gitWork never trusts a cached Gitea PR head (a reopened PR can move refs/pull/N/head)", async () => {
+  const { gitWork } = require("../src/resources");
+  const { $ } = require("bun");
+  const root = mkdtempSync(join(tmpdir(), "noop-gitea-cache-"));
+  const HOME0 = process.env.NOOP_HOME, PATH0 = process.env.PATH;
+  try {
+    const clone = join(root, "clone"), bin = join(root, "bin"), url = "https://code.lotsa.ai/o/r.git";
+    mkdirSync(bin);
+    // the PR was reopened: gt reports it open, so there is no fresh finished-PR evidence
+    writeFileSync(join(bin, "gt"), `#!/bin/sh\necho '[{"state":"open","number":1}]'\n`);
+    chmodSync(join(bin, "gt"), 0o755);
+    await $`git init -q ${clone}`.quiet();
+    const git = (...a: string[]) => $`git -C ${clone} -c user.name=t -c user.email=t@t ${a}`.quiet();
+    await git("checkout", "-q", "-b", "agent/T-1-x");
+    await git("commit", "-q", "--allow-empty", "-m", "work");
+    await git("remote", "add", "origin", url);
+    const tip = (await git("rev-parse", "HEAD")).stdout.toString().trim();
+    process.env.NOOP_HOME = root;
+    writeFileSync(join(root, "scratch-pr-heads.json"), JSON.stringify({ [`${url}#agent/T-1-x`]: [["CLOSED", tip]] }));
+    process.env.PATH = `${bin}:${PATH0}`;
+    expect(await gitWork(clone)).toBe("commits");
+  } finally {
+    process.env.PATH = PATH0;
+    process.env.NOOP_HOME = HOME0;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

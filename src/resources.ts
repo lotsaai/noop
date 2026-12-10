@@ -350,7 +350,7 @@ export function brokenWorktree(dir: string): boolean {
 
 /** Finished pull requests a local branch may have been pushed for, as [state, head commit]. A branch named pr-123 /
  *  pr123 is also checked against PR #123. Only MERGED / CLOSED PRs are returned: GitHub keeps their head commits in
- *  refs/pull/N/head even after the head branch is deleted. They never change, so they are cached on disk. */
+ *  refs/pull/N/head even after the head branch is deleted. They never change, so they are cached on disk (GitHub only: a reopened Gitea PR can move its ref). */
 export type PrHeads = (dir: string, branch: string) => Promise<[string, string][]>;
 const prCachePath = () => join(homeDir(), "scratch-pr-heads.json");
 const ghPrHeads: PrHeads = async (dir, branch) => {
@@ -383,6 +383,8 @@ const ghPrHeads: PrHeads = async (dir, branch) => {
   if (num) await q(["view", num]);
   await q(["list", "--head", branch, "--state", "all", "--limit", "30"]);
   const done = prs.filter((p) => p.state === "MERGED" || p.state === "CLOSED").map((p): [string, string] => [p.state, p.headRefOid]);
+  // Gitea moves refs/pull/N/head when a closed PR is reopened and force-pushed, so its heads are never cached
+  if (gitea) return done;
   if (done.length) {
     cache[key] = done;
     try { writeFileSync(prCachePath(), JSON.stringify(cache)); } catch {}
