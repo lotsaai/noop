@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { join, relative } from "node:path";
 import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, localTimeZone, locked, now, readDoc, today, unshim, writeDoc } from "./core";
 import { piFailure, piText } from "./pi-output";
+import { giteaUrl } from "./merge";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, TASK_DIRS, runTool, toolsFor, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
@@ -47,6 +48,8 @@ export function localStore(o: { acts: Acts; status: () => any; feed: () => { ts:
 
 /** Live state of a PR (or, failing that, an issue) through `gh`, trimmed to what a status answer needs. */
 export async function githubItem(repo: string, number: number, run = ghJson): Promise<Record<string, unknown>> {
+  const gitea = giteaUrl(repo);
+  if (gitea) return giteaItem(repo, gitea, number, run);
   const pr = await run(["pr", "view", String(number), "-R", repo, "--json",
     "title,state,isDraft,mergedAt,closedAt,author,reviewDecision,mergeable,headRefOid,updatedAt,statusCheckRollup,latestReviews,comments,commits"]);
   if (pr) {
@@ -69,13 +72,31 @@ export async function githubItem(repo: string, number: number, run = ghJson): Pr
   };
 }
 
-async function ghJson(args: string[]): Promise<any | null> {
+/** githubItem's Gitea twin through `gt` (snake_case fields; comments are only a count there). */
+async function giteaItem(repo: string, url: string, number: number, run: typeof ghJson): Promise<Record<string, unknown>> {
+  const n = String(number);
+  const pr = await run(["pr", "view", n, "-R", url, "--json", "title,state,draft,merged_at,author,review_decision,mergeable,head_sha,updated_at,reviews,comments"], "gt");
+  if (pr) {
+    const checks = ((await run(["pr", "checks", n, "-R", url, "--json", "name,state"], "gt", [0, 1, 8])) ?? []) as { state: string }[];
+    return {
+      kind: "pr", repo, number, title: pr.title, state: String(pr.state).toUpperCase(), draft: pr.draft, merged_at: pr.merged_at,
+      author: pr.author, review_decision: pr.review_decision || null, mergeable: pr.mergeable, head: String(pr.head_sha ?? "").slice(0, 7), updated_at: pr.updated_at,
+      checks: { total: checks.length, failed: checks.filter((c) => /failure|error/.test(c.state)).length, pending: checks.filter((c) => c.state === "pending").length },
+      reviews: pr.reviews, comments: pr.comments,
+    };
+  }
+  const is = await run(["issue", "view", n, "-R", url, "--json", "title,state,author,updated_at,comments"], "gt");
+  if (!is) throw new Error(`${repo}#${number} not found or gt unavailable`);
+  return { kind: "issue", repo, number, title: is.title, state: String(is.state).toUpperCase(), author: is.author, updated_at: is.updated_at, comments: is.comments };
+}
+
+async function ghJson(args: string[], cli = "gh", ok = [0]): Promise<any | null> {
   try {
-    const p = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn([cli, ...args], { stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => p.kill(), 20_000);
     const out = await new Response(p.stdout).text();
     clearTimeout(timer);
-    return (await p.exited) === 0 ? JSON.parse(out) : null;
+    return ok.includes(await p.exited) ? JSON.parse(out) : null;
   } catch { return null; }
 }
 

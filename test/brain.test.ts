@@ -278,6 +278,8 @@ test("github_status: brain-only tool reads a PR's live state through the store",
   expect(parseGithubRef("longbridge/nsh#12")).toEqual({ repo: "longbridge/nsh", number: 12 });
   expect(parseGithubRef("#7", "o/r")).toEqual({ repo: "o/r", number: 7 });
   expect(parseGithubRef("#7")).toBeNull();
+  expect(parseGithubRef("https://code.lotsa.ai/o/r/pulls/7")).toEqual({ repo: "code.lotsa.ai/o/r", number: 7 });
+  expect(parseGithubRef("code.lotsa.ai/o/r#7")).toEqual({ repo: "code.lotsa.ai/o/r", number: 7 });
   expect(toolsFor("brain").some((t) => t.name === "github_status")).toBe(true);
   expect(toolsFor("mcp").some((t) => t.name === "github_status")).toBe(false);
   const asked: string[] = [];
@@ -298,6 +300,13 @@ test("githubItem: trims gh pr view to a status summary, falls back to the issue"
   const is = await githubItem("o/r", 2, async (a) => a[0] === "issue" ? { title: "i", state: "CLOSED", comments: [] } : null);
   expect(is).toMatchObject({ kind: "issue", state: "CLOSED" });
   await expect(githubItem("o/r", 3, async () => null)).rejects.toThrow();
+  const calls: string[] = [];
+  const gt = await githubItem("code.lotsa.ai/o/r", 4, async (a, cli) => {
+    calls.push(`${cli} ${a.slice(0, 4).join(" ")}`);
+    return a[1] === "view" ? { title: "g", state: "open", draft: false, head_sha: "1f6bdeacc", author: "miko", comments: 2 } : [{ state: "failure" }, { state: "pending" }];
+  });
+  expect(gt).toMatchObject({ kind: "pr", state: "OPEN", head: "1f6bdea", author: "miko", checks: { total: 2, failed: 1, pending: 1 } });
+  expect(calls).toEqual(["gt pr view 4 -R", "gt pr checks 4 -R"]);
 });
 
 test("system prompt: status questions look things up instead of narrating missing records", async () => {

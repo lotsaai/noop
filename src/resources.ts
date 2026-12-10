@@ -5,6 +5,7 @@ import { availableParallelism, cpus, freemem, homedir, loadavg, tmpdir, totalmem
 import { dirname, join, resolve } from "node:path";
 import { $ } from "bun";
 import { type Cfg, L, P, homeDir, journal } from "./core";
+import { giteaUrl, repoFromRemote } from "./merge";
 import { jjWorkspaces, reclaimJj } from "./workspaces";
 
 export type Stats = {
@@ -354,17 +355,20 @@ export type PrHeads = (dir: string, branch: string) => Promise<[string, string][
 const prCachePath = () => join(homeDir(), "scratch-pr-heads.json");
 const ghPrHeads: PrHeads = async (dir, branch) => {
   const url = (await $`git -C ${dir} remote get-url origin`.quiet().nothrow()).stdout.toString().trim();
-  if (!/github\.com[:/]/.test(url)) return []; // only GitHub has PRs to ask about
+  const repo = repoFromRemote(url), gitea = repo && giteaUrl(repo);
+  if (!/github\.com[:/]/.test(url) && !gitea) return []; // only GitHub and Gitea (gt) have PRs to ask about
   const key = `${url}#${branch}`;
   let cache: Record<string, [string, string][]> = {};
   try { cache = JSON.parse(readFileSync(prCachePath(), "utf8")); } catch {}
   const prs: { state: string; headRefOid: string }[] = [];
   const num = branch.match(/^pr-?(\d+)$/i)?.[1];
   const q = async (args: string[]) => {
-    const r = await $`gh pr ${args} --json state,headRefOid`.cwd(dir).quiet().nothrow();
+    // gt exits non-zero for a host it has no login for, which leaves the branch alone
+    const r = gitea ? await $`gt pr ${args} -R ${gitea} --json state,head_sha`.cwd(dir).quiet().nothrow()
+      : await $`gh pr ${args} --json state,headRefOid`.cwd(dir).quiet().nothrow();
     if (r.exitCode !== 0) return;
     const j = JSON.parse(r.stdout.toString() || "[]");
-    prs.push(...(Array.isArray(j) ? j : [j]));
+    for (const p of Array.isArray(j) ? j : [j]) prs.push(gitea ? { state: String(p.state).toUpperCase(), headRefOid: p.head_sha } : p);
   };
   if (num) await q(["view", num]);
   await q(["list", "--head", branch, "--state", "all", "--limit", "30"]);
