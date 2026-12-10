@@ -18,12 +18,23 @@ export function defaultBranchPushGates(branches = ["main", "master"]): string[] 
     branches.flatMap((b) => refs(b).flatMap((r) => [`Bash(${push}${r})`, `Bash(${push}${r} *)`])));
 }
 
+/** gt (Gitea's CLI, gitea.com/gitea/cli) takes -R/--repo, --host, --user and --sudo before the command
+ *  (`gt -R o/r pr merge 1`), so each command is also denied after leading flags (`gt -…`; not `gt * secret`, which would
+ *  also block `gt issue create --title "rotate secret"`). */
+const gtGates = (cmds: string[]) => cmds.flatMap((c) => [`Bash(gt ${c}:*)`, `Bash(gt -* ${c})`, `Bash(gt -* ${c} *)`]);
+
+/** An approving review in any gt spelling: `gt pr review 5 --approve`, `gt pr review submit -a`, `gt -R o/r pr review create 5 --approve`. */
+const GT_APPROVE = ["gt pr review", "gt -*pr review"].flatMap((g) =>
+  ["--approve", "-a"].flatMap((f) => [`Bash(${g}* ${f})`, `Bash(${g}* ${f} *)`]));
+
 /** "Must ask" actions (policies/autonomy.md): an owner decision may approve these for one task. */
 export const APPROVABLE_GATES = [
   "Bash(gh pr merge:*)",
   "Bash(gh pr review --approve:*)",
   "Bash(gh release create:*)",
   "Bash(gh repo edit:*)",
+  ...gtGates(["pr merge", "release create", "release new", "release publish", "repo edit"]),
+  ...GT_APPROVE,
   "Bash(git push --force:*)",
   "Bash(git push -f:*)",
   ...defaultBranchPushGates(),
@@ -38,6 +49,7 @@ export const APPROVABLE_GATES = [
 export const ALWAYS_GATES = [
   "Bash(gh repo delete:*)",
   "Bash(gh secret:*)",
+  ...gtGates(["repo delete", "repo rm", "secret"]),
   "Bash(rm -rf /:*)",
   "Bash(rm -rf ~:*)",
   // Kill by pattern hits other tasks' processes on a shared machine. On macOS, pkill stops reading options at the
