@@ -6,7 +6,7 @@ import { hindsightPrompt, withPreamble } from "../src/runner";
 
 test("the CLI's preamble goes first, so a slash command expands; none leaves the prompt alone", () => {
   const cfg = { clis: { claude: { preamble: " /pstack:poteto-mode\n" }, codex: { preamble: "" } } } as any;
-  expect(withPreamble("claude", cfg, "task")).toBe("/pstack:poteto-mode\n\ntask");
+  expect(withPreamble("claude", cfg, "task")).toBe("/pstack:poteto-mode \n\ntask");
   expect(withPreamble("codex", cfg, "task")).toBe("task");
   expect(withPreamble("pi", cfg, "task")).toBe("task");
 });
@@ -19,6 +19,6 @@ test("the Hindsight section needs both the token and the plugin's server, and ne
   expect(hindsightPrompt({}, home)).toBe("");
   const text = hindsightPrompt({ HINDSIGHT_API_TOKEN: "secret" }, home);
   expect(text).toContain("http://mem:8888/v1/default/banks/<bank>/memories/recall");
-  expect(text).toContain("$HINDSIGHT_API_TOKEN");
+  expect(text).toContain(`printf 'Authorization: Bearer %s' "$HINDSIGHT_API_TOKEN" | curl -s -H @-`);
   expect(text).not.toContain("secret");
 });

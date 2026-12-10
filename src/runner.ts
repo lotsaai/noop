@@ -177,10 +177,10 @@ export function sharedMcp(cfg: Cfg, env: Record<string, string | undefined> = pr
 export const PI_GATES = join(import.meta.dir, "pi-gates.ts");
 
 /** The task prompt with the CLI's `preamble` (e.g. a skill invocation such as `/pstack:poteto-mode`) in front:
- *  slash commands only expand at the very start of the prompt. */
+ *  slash commands only expand at the very start of the prompt, and pi ends a skill name at the first space. */
 export function withPreamble(cli: string, cfg: Cfg, prompt: string): string {
   const pre = String(cfg.clis?.[cli]?.preamble ?? "").trim();
-  return pre ? `${pre}\n\n${prompt}` : prompt;
+  return pre ? `${pre} \n\n${prompt}` : prompt;
 }
 
 /** How to reach the owner's Hindsight memory, when this machine has it: the plugin's config names the server and
@@ -190,11 +190,13 @@ export function hindsightPrompt(env: Record<string, string | undefined> = proces
   let api = "";
   try { api = String(JSON.parse(readIf(join(home, ".hindsight", "coding-agent.json"), 100000) || "{}").apiUrl ?? ""); } catch {}
   if (!api) return "";
-  const auth = `-H "Authorization: Bearer $HINDSIGHT_API_TOKEN"`;
+  // the header goes in on stdin (printf is a shell builtin), so the token never shows in curl's process arguments
+  const auth = `printf 'Authorization: Bearer %s' "$HINDSIGHT_API_TOKEN" | curl -s -H @-`;
   return `# Long-term memory (Hindsight)
 The owner keeps long-term memory in Hindsight: past sessions, decisions, preferences and project history, one bank per project plus one for this hub. Before you guess what the owner means, why something is the way it is, or how another project solved the same problem, look there: use the hindsight tools when your session has them, else the API. Search across projects when the task touches them.
-- list banks: \`curl -s ${auth} ${api}/v1/default/banks\`
-- recall from a bank: \`curl -s ${auth} -H 'Content-Type: application/json' -d '{"query": "..."}' ${api}/v1/default/banks/<bank>/memories/recall\`
+- list banks: \`${auth} ${api}/v1/default/banks\`
+- recall from a bank: \`${auth} -H 'Content-Type: application/json' -d '{"query": "..."}' ${api}/v1/default/banks/<bank>/memories/recall\`
+The API needs \`$HINDSIGHT_API_TOKEN\` in your shell; where it is empty (Codex passes only allowed variables to its shell), use the hindsight tools only.
 
 `;
 }
