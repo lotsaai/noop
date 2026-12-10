@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { agentMergeRepos, fromGitea, giteaUrl, mergePrompt, mergeRefusals, parsePrRef, pushCmd, repoFromRemote, type PrState } from "../src/merge";
+import { fromGitea, giteaUrl, repoFromRemote } from "../src/forge";
+import { agentMergeRepos, mergePrompt, mergeRefusals, parsePrRef, pushCmd, type PrState } from "../src/merge";
 
 const cfg = { gates: { agent_merge: ["huacnlee/omamail", "Huacnlee/Noop"] } };
 const green: PrState = {

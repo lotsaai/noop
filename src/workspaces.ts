@@ -13,7 +13,8 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { $ } from "bun";
 import { type Cfg, homeDir } from "./core";
-import { directPushRepos, repoFromRemote } from "./merge";
+import { repoFromRemote } from "./forge";
+import { directPushRepos } from "./merge";
 
 const expand = (p: string, home = homedir()) => resolve(p.replace(/^~(?=$|\/)/, home));
 // path.sep, not "/": on Windows resolved paths use backslashes

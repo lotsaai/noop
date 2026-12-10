@@ -327,7 +327,10 @@ test("trackedPrs reads PR urls from spec and repo #N from title, not from run lo
   expect(trackedPrs({ title: "Noop #182：验收并合并", repo: "huacnlee/noop" }, body)).toEqual(["huacnlee/noop#182"]);
   expect(trackedPrs({ title: "NSH #1846：放大后变糊" }, "no pr yet")).toEqual([]);
   expect(trackedPrs({ title: "t" }, "PR: https://code.lotsa.ai/lotsa-deal/plumbing.lotsa.deal/pulls/7 and https://github.com/o/r/pull/3"))
-    .toEqual(["o/r#3", "code.lotsa.ai/lotsa-deal/plumbing.lotsa.deal#7"]);
+    .toEqual(["code.lotsa.ai/lotsa-deal/plumbing.lotsa.deal#7", "o/r#3"]);
+  expect(trackedPrs({ title: "Plumbing #7: land it", repo: "code.lotsa.ai/o/r" })).toEqual(["code.lotsa.ai/o/r#7"]);
+  expect(trackedPrs({ title: "Noop #12", repo: "github.com/huacnlee/noop" }, "https://github.com/huacnlee/noop/pull/12")).toEqual(["huacnlee/noop#12"]);
+  expect(trackedPrs({ title: "x #3", repo: "work/o/r" })).toEqual([]);
 });
 
 

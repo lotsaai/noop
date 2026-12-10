@@ -3,6 +3,7 @@
 // in config.toml `[gates] agent_merge = ["owner/repo", …]`; this command checks the repo and the PR in code, then
 // merges pinned to the head SHA it checked. Repos not listed (e.g. longbridge/nsh) still need an owner decision.
 import type { Cfg } from "./core";
+import { forgeCli, fromGitea, prLinks, repoFromRemote } from "./forge";
 
 export type PrState = {
   state: string;
@@ -23,17 +24,11 @@ export const directPushRepos = (cfg: Cfg): string[] => repoList(cfg.gates?.direc
 /** Repos whose PRs `noop pr merge` may merge: `[gates] agent_merge` plus `direct_push`. */
 export const agentMergeRepos = (cfg: Cfg): string[] => [...new Set([...repoList(cfg.gates?.agent_merge), ...directPushRepos(cfg)])];
 
-/** A Gitea repo key carries its host (`code.lotsa.ai/o/r`), a GitHub one does not (`o/r`). Returns the URL `gt -R`
- *  takes for a Gitea key (gt picks the instance from it), null for GitHub. */
-export const giteaUrl = (repo: string): string | null => repo.split("/").length === 3 ? `https://${repo}` : null;
-
 /** `https://github.com/o/r/pull/12`, `o/r#12`, or `12` with `-R o/r`; on Gitea `https://host/o/r/pulls/12`,
  *  `host/o/r#12`, or `12` with `-R host/o/r`. */
 export function parsePrRef(ref: string, repo?: string): { repo: string; number: number } | null {
-  const url = ref.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i);
-  if (url) return { repo: url[1].toLowerCase(), number: Number(url[2]) };
-  const gitea = ref.match(/^https:\/\/([\w.-]+)\/([\w.-]+\/[\w.-]+)\/pulls\/(\d+)/i);
-  if (gitea && gitea[1].toLowerCase() !== "github.com") return { repo: `${gitea[1]}/${gitea[2]}`.toLowerCase(), number: Number(gitea[3]) };
+  const [link] = prLinks(ref);
+  if (link) return { repo: link.repo.toLowerCase(), number: link.number };
   const short = ref.match(/^((?:[\w.-]+\/)?[\w.-]+\/[\w.-]+)#(\d+)$/);
   if (short) return { repo: short[1].toLowerCase(), number: Number(short[2]) };
   if (/^\d+$/.test(ref) && repo && /^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/.test(repo)) return { repo: repo.toLowerCase(), number: Number(ref) };
@@ -79,10 +74,9 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
   const method = o.method ?? "squash";
   if (!["squash", "merge", "rebase"].includes(method)) throw new Error(`unknown --method ${method}`);
   const label = `${target.repo}#${target.number}`;
-  const gitea = giteaUrl(target.repo);
-  const [cli, R] = gitea ? ["gt", gitea] : ["gh", target.repo];
+  const { cli, R } = forgeCli(target.repo);
   let pr: PrState | null = null;
-  if (gitea && agentMergeRepos(cfg).includes(target.repo)) pr = await giteaPrState(String(target.number), gitea, label);
+  if (cli === "gt" && agentMergeRepos(cfg).includes(target.repo)) pr = await giteaPrState(String(target.number), R, label);
   else if (agentMergeRepos(cfg).includes(target.repo)) {
     const r = await gh(["pr", "view", String(target.number), "-R", target.repo, "--json", "state,isDraft,mergeable,mergeStateStatus,reviewDecision,headRefOid,statusCheckRollup"]);
     if (r.code !== 0) throw new Error(`gh pr view ${label} failed: ${r.err.trim()}`);
@@ -96,31 +90,12 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
   return `merged ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method})`;
 }
 
-/** Gitea's PR fields mapped onto gh's, so mergeRefusals() judges both forges the same way. Pure: unit-tested. */
-export function fromGitea(pr: { state: string; draft: boolean; mergeable: boolean; review_decision?: string; head_sha: string },
-  checks: { name: string; state: string }[]): PrState {
-  return {
-    state: pr.state.toUpperCase(), isDraft: pr.draft, mergeable: pr.mergeable ? "MERGEABLE" : "CONFLICTING",
-    reviewDecision: /change/i.test(pr.review_decision ?? "") ? "CHANGES_REQUESTED" : (pr.review_decision || "").toUpperCase() || null,
-    headRefOid: pr.head_sha,
-    // Gitea commit statuses: pending | success | failure | error | warning; StatusContext is how gh reports the same kind
-    statusCheckRollup: checks.map((c) => ({ __typename: "StatusContext", context: c.name, state: c.state.toUpperCase() })),
-  };
-}
-
 async function giteaPrState(n: string, url: string, label: string): Promise<PrState> {
   const v = await gh(["pr", "view", n, "-R", url, "--json", "state,draft,mergeable,review_decision,head_sha"], "gt");
   if (v.code !== 0) throw new Error(`gt pr view ${label} failed: ${v.err.trim()}`);
   const c = await gh(["pr", "checks", n, "-R", url, "--json", "name,state"], "gt"); // exits 8 while pending, 1 on failure, like gh
   if (![0, 1, 8].includes(c.code) || !c.out.trim()) throw new Error(`gt pr checks ${label} failed: ${c.err.trim()}`);
   return fromGitea(JSON.parse(v.out), JSON.parse(c.out || "[]"));
-}
-
-/** owner/repo from a GitHub remote URL (https or ssh); host/owner/repo from any other host's (Gitea, see giteaUrl). */
-export function repoFromRemote(url: string): string | null {
-  const m = url.trim().match(/^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[\w.-]+@)([\w.-]+?)(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
-  if (!m) return null;
-  return (m[1].toLowerCase() === "github.com" ? m[2] : `${m[1]}/${m[2]}`).toLowerCase();
 }
 
 async function git(cwd: string, args: string[]): Promise<{ code: number; out: string; err: string }> {

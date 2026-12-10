@@ -5,7 +5,7 @@ import { availableParallelism, cpus, freemem, homedir, loadavg, tmpdir, totalmem
 import { dirname, join, resolve } from "node:path";
 import { $ } from "bun";
 import { type Cfg, L, P, homeDir, journal } from "./core";
-import { giteaUrl, repoFromRemote } from "./merge";
+import { forgeCli, giteaState, repoFromRemote } from "./forge";
 import { jjWorkspaces, reclaimJj } from "./workspaces";
 
 export type Stats = {
@@ -355,8 +355,9 @@ export type PrHeads = (dir: string, branch: string) => Promise<[string, string][
 const prCachePath = () => join(homeDir(), "scratch-pr-heads.json");
 const ghPrHeads: PrHeads = async (dir, branch) => {
   const url = (await $`git -C ${dir} remote get-url origin`.quiet().nothrow()).stdout.toString().trim();
-  const github = /github\.com[:/]/.test(url), repo = repoFromRemote(url), gitea = !github && repo && giteaUrl(repo); // ssh.github.com stays GitHub
-  if (!github && !gitea) return []; // only GitHub and Gitea (gt) have PRs to ask about
+  const repo = repoFromRemote(url);
+  if (!repo) return []; // a local path has no PRs to ask about
+  const { cli, R } = forgeCli(repo), gitea = cli === "gt";
   const key = `${url}#${branch}`;
   let cache: Record<string, [string, string][]> = {};
   try { cache = JSON.parse(readFileSync(prCachePath(), "utf8")); } catch {}
@@ -364,11 +365,11 @@ const ghPrHeads: PrHeads = async (dir, branch) => {
   const num = branch.match(/^pr-?(\d+)$/i)?.[1];
   const q = async (args: string[]) => {
     // gt exits non-zero for a host it has no login for, which leaves the branch alone
-    const r = gitea ? await $`gt pr ${args} -R ${gitea} --json state,head_sha`.cwd(dir).quiet().nothrow()
+    const r = gitea ? await $`gt pr ${args} -R ${R} --json state,head_sha`.cwd(dir).quiet().nothrow()
       : await $`gh pr ${args} --json state,headRefOid`.cwd(dir).quiet().nothrow();
     if (r.exitCode !== 0) return;
     const j = JSON.parse(r.stdout.toString() || "[]");
-    for (const p of Array.isArray(j) ? j : [j]) prs.push(gitea ? { state: String(p.state).toUpperCase(), headRefOid: p.head_sha } : p);
+    for (const p of Array.isArray(j) ? j : [j]) prs.push(gitea ? { state: giteaState(p.state), headRefOid: p.head_sha } : p);
   };
   if (num) await q(["view", num]);
   await q(["list", "--head", branch, "--state", "all", "--limit", "30"]);
