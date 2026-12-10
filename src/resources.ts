@@ -291,19 +291,28 @@ function scratchIdleDays(dir: string): number {
   return Math.min(...probes.filter(existsSync).map(ageDays));
 }
 
-/** What a scratch dir still holds that exists nowhere else: "commits" on a local branch no remote has (or git could
- *  not tell), "files" when it is not a git checkout at all (logs, screenshots, throwaway apps; a checkout nested inside
- *  goes unchecked) or has uncommitted changes, otherwise false. */
-export type ScratchWork = false | "files" | "commits";
+/** What a scratch dir still holds that exists nowhere else: "jj" when a Jujutsu checkout is here or nested inside (jj
+ *  snapshots edits before any git branch points at them, so git cannot vouch for it: kept for good), "commits" on a
+ *  local branch no remote has (or git could not tell), "files" when it is not a git checkout at all (logs, screenshots,
+ *  throwaway apps; a checkout nested inside goes unchecked) or has uncommitted changes, otherwise false. */
+export type ScratchWork = false | "files" | "commits" | "jj";
 async function holdsUnpushedWork(dir: string): Promise<ScratchWork> {
+  if (hasJj(dir)) return "jj";
+  const { checkouts } = scratchTree(dir);
+  if (checkouts.some(hasJj)) return "jj";
   // any checkout inside (a wrapper's repo/, an untracked clone in a checkout) with commits no remote has keeps it all
-  for (const sub of scratchTree(dir).checkouts) if (await gitWork(sub) === "commits") return "commits";
+  for (const sub of checkouts) if (await gitWork(sub) === "commits") return "commits";
   if (!existsSync(join(dir, ".git"))) return "files";
   return gitWork(dir);
 }
 
-const SKIP_TREE = new Set(["node_modules", "target", ".git", "dist", "build"]);
-/** Nested git checkouts and the newest file mtime under a scratch dir (bounded walk; build outputs skipped).
+/** Whether `dir` has a `.jj` (a dangling symlink counts); a failed lstat other than "not there" counts too, so it is kept. */
+function hasJj(dir: string): boolean {
+  try { return !!lstatSync(join(dir, ".jj"), { throwIfNoEntry: false }); } catch { return true; }
+}
+
+const SKIP_TREE = new Set(["node_modules", "target", ".git", ".jj", "dist", "build"]);
+/** Nested git and jj checkouts and the newest file mtime under a scratch dir (bounded walk; build outputs skipped).
  *  The newest mtime catches edits deep inside a dir whose top level looks idle. */
 export function scratchTree(dir: string, maxDepth = 6, maxEntries = 50_000): { checkouts: string[]; newestMs: number } {
   const out = { checkouts: [] as string[], newestMs: 0 };
@@ -318,7 +327,7 @@ export function scratchTree(dir: string, maxDepth = 6, maxEntries = 50_000): { c
       if (st.isSymbolicLink() || SKIP_TREE.has(name)) continue; // git's own probes touch .git; build outputs churn
       out.newestMs = Math.max(out.newestMs, st.mtimeMs);
       if (!st.isDirectory()) continue;
-      if (existsSync(join(p, ".git"))) out.checkouts.push(p);
+      if (existsSync(join(p, ".git")) || hasJj(p)) out.checkouts.push(p);
       if (depth < maxDepth) walk(p, depth + 1);
     }
   };

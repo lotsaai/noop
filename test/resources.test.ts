@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { alertStatePath, allowedParallel, busyShare, canRunHeavy, cleanupLine, diskAlertDue, pressureOf, readAlertState, staleDerivedData, writeAlertState } from "../src/resources";
@@ -200,6 +200,91 @@ test("reapScratch keeps fresh plain dirs and loose files, drops stale ones, and 
     expect(existsSync(join(root, "t10503-wrap", "repo"))).toBe(true);
     expect(existsSync(join(root, "t10504-deep", "apps", "repo"))).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Jujutsu snapshots edits before any git branch points at them, so neither git nor age may decide a .jj checkout is
+// disposable. Every entry is equally old and named for a closed task: only the git-only and loose ones may go.
+const ageTree = (p: string, when: Date) => {
+  const st = lstatSync(p);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) for (const n of readdirSync(p)) ageTree(join(p, n), when);
+  utimesSync(p, when, when);
+};
+function jjFixture(build: (root: string, clone: (dir: string) => void, gone: string) => void) {
+  const { reapScratch } = require("../src/resources");
+  const { execSync } = require("node:child_process");
+  const base = mkdtempSync(join(tmpdir(), "noop-scratch-jj-")), root = join(base, "work");
+  const git = (cwd: string, cmd: string) => execSync(`git -c user.email=t@t -c user.name=t ${cmd}`, { cwd, stdio: "ignore" });
+  mkdirSync(root);
+  git(base, "init -q --bare origin.git");
+  git(base, "clone -q origin.git seed");
+  git(join(base, "seed"), "commit -q --no-gpg-sign --allow-empty -m x");
+  git(join(base, "seed"), "push -q origin HEAD");
+  // a clean checkout with every commit on the remote: what git alone would call safe to reclaim
+  const clone = (dir: string) => { mkdirSync(join(dir, ".."), { recursive: true }); git(join(dir, ".."), `clone -q ${join(base, "origin.git")} ${dir.split("/").pop()}`); };
+  build(root, clone, join(base, "gone"));
+  ageTree(root, new Date(Date.now() - 30 * 86400e3));
+  return { base, root, reap: () => reapScratch({ resources: { scratch_dirs: [root] } }, new Set(), true) };
+}
+
+test("reapScratch never removes a Jujutsu checkout, direct, colocated, nested, dangling or unreadable", async () => {
+  const kept = ["t20003-jj", "t20004-colocated", "t20005-wrap", "t20006-dangling", "t20007-broken", "t20008-locked"];
+  const { base, root, reap } = jjFixture((root, clone, gone) => {
+    clone(join(root, "t20001-git"));
+    mkdirSync(join(root, "t20002-loose"));
+    writeFileSync(join(root, "t20002-loose", "log.txt"), "loose");
+    mkdirSync(join(root, "t20003-jj", ".jj", "repo"), { recursive: true });
+    writeFileSync(join(root, "t20003-jj", "edit.txt"), "snapshotted, on no branch");
+    clone(join(root, "t20004-colocated"));
+    mkdirSync(join(root, "t20004-colocated", ".jj", "repo"), { recursive: true });
+    mkdirSync(join(root, "t20005-wrap", "repo", ".jj", "repo"), { recursive: true });
+    writeFileSync(join(root, "t20005-wrap", "repo", "edit.txt"), "nested jj work");
+    mkdirSync(join(root, "t20006-dangling"));
+    symlinkSync(join(gone, ".jj"), join(root, "t20006-dangling", ".jj"));
+    writeFileSync(join(root, "t20006-dangling", "edit.txt"), "work");
+    // a colocated secondary workspace whose main repo is gone: git sees a broken worktree (plain files)
+    mkdirSync(join(root, "t20007-broken", ".jj"), { recursive: true });
+    writeFileSync(join(root, "t20007-broken", ".git"), `gitdir: ${join(gone, ".git", "worktrees", "x")}\n`);
+    writeFileSync(join(root, "t20007-broken", ".jj", "repo"), join(gone, ".jj", "repo"));
+    writeFileSync(join(root, "t20007-broken", "edit.txt"), "work");
+    mkdirSync(join(root, "t20008-locked", ".jj"), { recursive: true });
+    writeFileSync(join(root, "t20008-locked", "edit.txt"), "work");
+  });
+  const locked = join(root, "t20008-locked");
+  try {
+    const bytes = (p: string) => parseInt(require("node:child_process").execSync(`du -sk ${p}`).toString()) * 1024;
+    const freed = bytes(join(root, "t20001-git")) + bytes(join(root, "t20002-loose"));
+    chmodSync(locked, 0o000); // can't look inside: keep it
+    const res = await reap();
+    chmodSync(locked, 0o755);
+    expect(existsSync(join(root, "t20001-git"))).toBe(false); // clean and pushed, git only: still reclaimed
+    expect(existsSync(join(root, "t20002-loose"))).toBe(false); // stale loose files: still reclaimed
+    expect(res).toEqual({ removed: 2, bytes: freed, kept: kept.length });
+    expect(readdirSync(root).sort()).toEqual(kept);
+    expect(readFileSync(join(root, "t20003-jj", "edit.txt"), "utf8")).toBe("snapshotted, on no branch");
+    expect(existsSync(join(root, "t20004-colocated", ".git", "HEAD"))).toBe(true);
+    expect(readFileSync(join(root, "t20005-wrap", "repo", "edit.txt"), "utf8")).toBe("nested jj work");
+    expect(lstatSync(join(root, "t20006-dangling", ".jj")).isSymbolicLink()).toBe(true);
+    for (const d of ["t20006-dangling", "t20007-broken", "t20008-locked"]) expect(readFileSync(join(root, d, "edit.txt"), "utf8")).toBe("work");
+  } finally { try { chmodSync(locked, 0o755); } catch {} rmSync(base, { recursive: true, force: true }); }
+});
+
+test.skipIf(!Bun.which("jj"))("reapScratch keeps a real colocated jj checkout next to an equally old clean git one", async () => {
+  const { execSync } = require("node:child_process");
+  const { base, root, reap } = jjFixture((root, clone) => {
+    clone(join(root, "t20011-git"));
+    clone(join(root, "t20012-jj"));
+    execSync("jj git init --colocate --quiet", { cwd: join(root, "t20012-jj"), stdio: "ignore", env: { ...process.env, JJ_CONFIG: "/dev/null", JJ_USER: "t", JJ_EMAIL: "t@t" } });
+    writeFileSync(join(root, "t20012-jj", "edit.txt"), "jj work");
+  });
+  try {
+    const res = await reap();
+    expect(res.removed).toBe(1);
+    expect(res.kept).toBe(1);
+    expect(existsSync(join(root, "t20011-git"))).toBe(false);
+    expect(readFileSync(join(root, "t20012-jj", "edit.txt"), "utf8")).toBe("jj work");
+    expect(existsSync(join(root, "t20012-jj", ".jj", "repo"))).toBe(true);
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
 test("gitWork treats broken worktrees as files and merged or closed PR branches as pushed", async () => {
