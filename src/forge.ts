@@ -20,14 +20,14 @@ export function forgeCli(repo: string): { cli: "gh" | "gt"; R: string } {
   return url ? { cli: "gt", R: url } : { cli: "gh", R: repo };
 }
 
-/** PR links in free text: `https://github.com/o/r/pull/N` → `o/r`, `https://host/o/r/pulls/N` → `host/o/r`.
- *  The `https://` is optional for GitHub only, as `noop pr merge github.com/o/r/pull/N` always took it. */
+/** Full PR links in free text: `https://github.com/o/r/pull/N` → `o/r`, `https://host/o/r/pulls/N` → `host/o/r`.
+ *  A bare `github.com/...` path is not a link here (a waiting task mentioning one must not wait on it). */
 export function prLinks(text: string): PrRef[] {
   const out: PrRef[] = [];
-  for (const m of text.matchAll(/(https:\/\/)?([\w.-]+)\/([\w.-]+\/[\w.-]+)\/(pulls?)\/(\d+)/gi)) {
-    const [, https, host, path, kind, n] = m;
+  for (const m of text.matchAll(/https:\/\/([\w.-]+)\/([\w.-]+\/[\w.-]+)\/(pulls?)\/(\d+)/gi)) {
+    const [, host, path, kind, n] = m;
     if (isGithubHost(host) && kind.toLowerCase() === "pull") out.push({ repo: path, number: Number(n) });
-    else if (https && !isGithubHost(host) && kind.toLowerCase() === "pulls") out.push({ repo: `${host}/${path}`, number: Number(n) });
+    else if (!isGithubHost(host) && kind.toLowerCase() === "pulls") out.push({ repo: `${host}/${path}`, number: Number(n) });
   }
   return out;
 }
@@ -52,6 +52,8 @@ export function fromGitea(pr: { state: string; draft: boolean; mergeable: boolea
   return {
     state: giteaState(pr.state), isDraft: pr.draft, mergeable: pr.mergeable ? "MERGEABLE" : "CONFLICTING",
     reviewDecision: /change/i.test(pr.review_decision ?? "") ? "CHANGES_REQUESTED" : (pr.review_decision || "").toUpperCase() || null,
+    // gh reports a missing required approval as BLOCKED; Gitea only as review_required
+    mergeStateStatus: /required/i.test(pr.review_decision ?? "") ? "BLOCKED" : undefined,
     headRefOid: pr.head_sha,
     // Gitea commit statuses: pending | success | failure | error | warning; StatusContext is how gh reports the same kind
     statusCheckRollup: checks.map((c) => ({ __typename: "StatusContext", context: c.name, state: c.state.toUpperCase() })),

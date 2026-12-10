@@ -12,7 +12,7 @@ test("prLinks reads GitHub and Gitea PR links, never a GitHub /pulls page or a G
   expect(prLinks("see https://github.com/o/r/pull/3 and https://code.lotsa.ai/a/b.c/pulls/7#issuecomment-1")).toEqual([
     { repo: "o/r", number: 3 }, { repo: "code.lotsa.ai/a/b.c", number: 7 },
   ]);
-  expect(prLinks("github.com/o/r/pull/4")).toEqual([{ repo: "o/r", number: 4 }]); // no scheme: GitHub only
+  expect(prLinks("github.com/o/r/pull/4")).toEqual([]); // a bare path is background, not a tracked link
   expect(prLinks("code.lotsa.ai/a/b/pulls/7")).toEqual([]);
   expect(prLinks("https://github.com/o/r/pulls/3 https://code.lotsa.ai/a/b/pull/7 https://notgithub.com/o/r/pull/1")).toEqual([]);
   expect(prLinks("https://www.github.com/o/r/pull/5")).toEqual([{ repo: "o/r", number: 5 }]);

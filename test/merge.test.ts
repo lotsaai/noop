@@ -21,6 +21,7 @@ describe("parsePrRef", () => {
     expect(parsePrRef("huacnlee/noop#525")).toEqual({ repo: "huacnlee/noop", number: 525 });
     expect(parsePrRef("12", "longbridge/nsh")).toEqual({ repo: "longbridge/nsh", number: 12 });
     expect(parsePrRef("12")).toBeNull();
+    expect(parsePrRef("github.com/o/r/pull/4")).toEqual({ repo: "o/r", number: 4 });
   });
   test("Gitea refs keep their host; GitHub keys stay owner/repo", () => {
     const want = { repo: "code.lotsa.ai/lotsa-deal/plumbing.lotsa.deal", number: 7 };
@@ -43,6 +44,8 @@ describe("fromGitea", () => {
       [{ name: "a", state: "pending" }, { name: "b", state: "failure" }]));
     expect(why).toEqual(["PR is a draft", "PR has merge conflicts", "a review requested changes", "a is still running", "b failure"]);
     expect(mergeRefusals(gitea, "code.lotsa.ai/o/r", fromGitea({ ...pr, state: "merged" }, []))).toContain("PR is MERGED");
+    expect(mergeRefusals(gitea, "code.lotsa.ai/o/r", fromGitea({ ...pr, review_decision: "review_required" }, [{ name: "ci", state: "success" }])))
+      .toEqual(["branch protection blocks it (a required check or review is missing)"]);
   });
 });
 

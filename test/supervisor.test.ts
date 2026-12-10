@@ -331,6 +331,7 @@ test("trackedPrs reads PR urls from spec and repo #N from title, not from run lo
   expect(trackedPrs({ title: "Plumbing #7: land it", repo: "code.lotsa.ai/o/r" })).toEqual(["code.lotsa.ai/o/r#7"]);
   expect(trackedPrs({ title: "Noop #12", repo: "github.com/huacnlee/noop" }, "https://github.com/huacnlee/noop/pull/12")).toEqual(["huacnlee/noop#12"]);
   expect(trackedPrs({ title: "x #3", repo: "work/o/r" })).toEqual([]);
+  expect(trackedPrs({ title: "t" }, "waits on https://github.com/o/r/pull/1; related: github.com/o/r/pull/2")).toEqual(["o/r#1"]);
 });
 
 

@@ -365,11 +365,20 @@ const ghPrHeads: PrHeads = async (dir, branch) => {
   const num = branch.match(/^pr-?(\d+)$/i)?.[1];
   const q = async (args: string[]) => {
     // gt exits non-zero for a host it has no login for, which leaves the branch alone
-    const r = gitea ? await $`gt pr ${args} -R ${R} --json state,head_sha`.cwd(dir).quiet().nothrow()
+    const r = gitea ? await $`gt pr ${args} -R ${R} --json state,number`.cwd(dir).quiet().nothrow()
       : await $`gh pr ${args} --json state,headRefOid`.cwd(dir).quiet().nothrow();
     if (r.exitCode !== 0) return;
     const j = JSON.parse(r.stdout.toString() || "[]");
-    for (const p of Array.isArray(j) ? j : [j]) prs.push(gitea ? { state: giteaState(p.state), headRefOid: p.head_sha } : p);
+    for (const p of Array.isArray(j) ? j : [j]) {
+      if (!gitea) { prs.push(p); continue; }
+      // gt's head_sha of a merged PR can be the source branch's current tip; Gitea's archived refs/pull/N/head is not.
+      // No readable ref → no evidence → the branch is kept.
+      const state = giteaState(p.state);
+      if (state !== "MERGED" && state !== "CLOSED") continue;
+      const ref = await $`git -C ${dir} ls-remote origin refs/pull/${p.number}/head`.quiet().nothrow();
+      const oid = ref.exitCode === 0 ? ref.stdout.toString().split(/\s/)[0] : "";
+      if (oid) prs.push({ state, headRefOid: oid });
+    }
   };
   if (num) await q(["view", num]);
   await q(["list", "--head", branch, "--state", "all", "--limit", "30"]);

@@ -77,7 +77,9 @@ async function giteaItem(repo: string, url: string, number: number, run: typeof 
   const n = String(number);
   const pr = await run(["pr", "view", n, "-R", url, "--json", "title,state,draft,merged_at,author,review_decision,mergeable,head_sha,updated_at,reviews,comments"], "gt");
   if (pr) {
-    const checks = (await run(["pr", "checks", n, "-R", url, "--json", "name,state"], "gt", [0, 1, 8])) as { state: string }[] | null;
+    const read = (await run(["pr", "checks", n, "-R", url, "--json", "name,state,sha"], "gt", [0, 1, 8])) as { state: string; sha: string }[] | null;
+    // gt resolves the head again for checks: checks of another commit (a push in between) are not this head's
+    const checks = read?.every((c) => c.sha === pr.head_sha) ? read : null;
     return {
       kind: "pr", repo, number, title: pr.title, state: giteaState(pr.state), draft: pr.draft, merged_at: pr.merged_at,
       author: pr.author, review_decision: pr.review_decision || null, mergeable: pr.mergeable, head: String(pr.head_sha ?? "").slice(0, 7), updated_at: pr.updated_at,

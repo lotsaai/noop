@@ -303,12 +303,14 @@ test("githubItem: trims gh pr view to a status summary, falls back to the issue"
   const calls: string[] = [];
   const gt = await githubItem("code.lotsa.ai/o/r", 4, async (a, cli) => {
     calls.push(`${cli} ${a.slice(0, 4).join(" ")}`);
-    return a[1] === "view" ? { title: "g", state: "open", draft: false, head_sha: "1f6bdeacc", author: "miko", comments: 2 } : [{ state: "failure" }, { state: "pending" }];
+    return a[1] === "view" ? { title: "g", state: "open", draft: false, head_sha: "1f6bdeacc", author: "miko", comments: 2 } : [{ state: "failure", sha: "1f6bdeacc" }, { state: "pending", sha: "1f6bdeacc" }];
   });
   expect(gt).toMatchObject({ kind: "pr", state: "OPEN", head: "1f6bdea", author: "miko", checks: { total: 2, failed: 1, pending: 1 } });
   expect(calls).toEqual(["gt pr view 4 -R", "gt pr checks 4 -R"]);
   const noChecks = await githubItem("code.lotsa.ai/o/r", 4, async (a) => a[1] === "view" ? { state: "open", head_sha: "1" } : null);
   expect(noChecks.checks).toBe("unavailable"); // a failed checks lookup is not "no checks"
+  const moved = await githubItem("code.lotsa.ai/o/r", 4, async (a) => a[1] === "view" ? { state: "open", head_sha: "1" } : [{ state: "success", sha: "2" }]);
+  expect(moved.checks).toBe("unavailable"); // checks of a newer push are not the shown head's
 });
 
 test("system prompt: status questions look things up instead of narrating missing records", async () => {
