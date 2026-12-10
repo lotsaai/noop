@@ -1,5 +1,7 @@
-import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import { sweepPlatform, alreadyAsked, standingAnswer, mergeOpenCards, cardFor, checkUnrunnable, classify, groupByCause, supervise, refreshCardFace, type Ctx, type Task } from "../src/supervisor";
 import { closeDecision, ignoreDecision } from "../src/decisions";
@@ -408,6 +410,50 @@ test("CI held for approval turns a machine wait into a visible owner wait", () =
     expect(m.waiting_on).toContain("https://github.com/longbridge/nsh/pull/2126");
     supervise({}, "test", NOW, () => "OPEN", () => { throw new Error("human waits are not rechecked"); });
   } finally { rmSync(waiting, { force: true }); }
+});
+
+test("a Gitea PR whose run is held for approval also becomes an owner wait", () => {
+  const id = "T-0035-test";
+  const waiting = P("tasks", "waiting", `${id}.md`);
+  try {
+    writeDoc(waiting, { id, title: "noop gitea PR", waiting_on: "CI", wait_kind: "ci", created: new Date(NOW).toISOString() }, "PR: https://code.lotsa.ai/o/r/pulls/5");
+    const seen: string[] = [];
+    supervise({}, "test", NOW, () => "OPEN", (r) => { seen.push(r); return true; });
+    expect(seen).toEqual(["code.lotsa.ai/o/r#5"]);
+    const m = readDoc(waiting).meta;
+    expect(m.wait_kind).toBe("human");
+    expect(m.waiting_on).toContain("https://code.lotsa.ai/o/r/pulls/5");
+  } finally { rmSync(waiting, { force: true }); }
+});
+
+describe.skipIf(process.platform === "win32")("ciNeedsApproval on Gitea", () => { // the fake gt is a sh script
+  // Bun.spawn ignores a PATH set in this process, so the check runs in a child that has the fake gt first on PATH
+  const held = (prState: string, runs: string): [string, string] => {
+    const dir = mkdtempSync(join(tmpdir(), "noop-gt-")), log = join(dir, "log");
+    writeFileSync(log, "");
+    writeFileSync(join(dir, "gt"), `#!/bin/sh
+echo "$@" >> ${log}
+case "$1 $2" in
+  "pr view") echo '{"state":"${prState}","head_sha":"aaa111"}';;
+  "run list") echo '${runs}';;
+esac`);
+    chmodSync(join(dir, "gt"), 0o755);
+    const js = `const { ciNeedsApproval } = await import(${JSON.stringify(join(import.meta.dir, "../src/supervisor.ts"))});
+console.log(ciNeedsApproval("code.lotsa.ai/o/r#5"));`;
+    const r = Bun.spawnSync([process.execPath, "-e", js], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    return [r.stdout.toString().trim() + r.stderr.toString(), readFileSync(log, "utf8")];
+  };
+  test("a run held for approval on the PR head is reported", () => {
+    const [out, log] = held("open", '[{"status":"waiting"},{"status":"completed"}]');
+    expect(out).toBe("true");
+    expect(log).toContain("pr view 5 --json state,head_sha -R https://code.lotsa.ai/o/r");
+    expect(log).toContain("run list -c aaa111 --json status -R https://code.lotsa.ai/o/r");
+  });
+  test("queued, blocked-on-needs or finished runs and closed PRs are not", () => {
+    expect(held("open", '[{"status":"queued"},{"status":"pending"},{"status":"in_progress"}]')[0]).toBe("false");
+    expect(held("open", "[]")[0]).toBe("false");
+    expect(held("merged", '[{"status":"waiting"}]')[0]).toBe("false");
+  });
 });
 
 test("a blocked task closes quietly once its PRs are merged or closed, even with children", () => {
