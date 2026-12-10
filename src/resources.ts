@@ -5,6 +5,7 @@ import { availableParallelism, cpus, freemem, homedir, loadavg, tmpdir, totalmem
 import { dirname, join, resolve } from "node:path";
 import { $ } from "bun";
 import { type Cfg, L, P, homeDir, journal } from "./core";
+import { jjWorkspaces, reclaimJj } from "./workspaces";
 
 export type Stats = {
   cores: number; load1: number; loadRatio: number;
@@ -471,6 +472,15 @@ export async function reapScratch(cfg: Cfg, busyRepos: Set<string>, force = fals
   lastScratchReap = Date.now();
   const r = cfg.resources ?? {};
   const open = openTaskIds();
+  // Noop's own Jujutsu workspaces, by their records: only a closed task's, idle as long as any closed task's checkout,
+  // and only once workspaces.ts proves it untouched. Anything else stays, also when the disk is low; the pass below
+  // then keeps it as jj work.
+  for (const w of jjWorkspaces()) {
+    if (open.has(w.task) || [...busyRepos].some((b) => b === w.path || b.startsWith(w.path + "/"))) continue;
+    if (existsSync(w.path) && scratchIdleDays(w.path) < (r.scratch_closed_task_days ?? 1)) continue;
+    const size = existsSync(w.path) ? await sizeOf(w.path) : 0;
+    if (!(await reclaimJj(w, cfg))) { res.removed++; res.bytes += size; }
+  }
   for (const root of scratchRoots(cfg)) for (const name of readdirSync(root)) {
     const dir = join(root, name);
     try {

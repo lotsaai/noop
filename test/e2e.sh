@@ -18,7 +18,14 @@ if grep -q "You are the owner.s JUDGE" <<<"$p"; then echo '```json
 if grep -q "You place tasks for an AI agent fleet" <<<"$p"; then
   echo '```json'; grep -oE '^- T-[0-9]+' <<<"$p" | sed 's/^- //' | awk 'BEGIN{printf "{"} {printf "%s\"%s\": {\"requires\": \"\", \"cli\": \"claude\", \"difficulty\": \"normal\"}", (NR>1?",":""), $0} END{print "}"}'; echo '```'; exit
 fi
-if grep -q "Decision D-" <<<"$p"; then echo '```json
+if grep -q "^# Task T-[0-9]*: REPO" <<<"$p"; then
+  # where it ran and what Git (and jj, in a Jujutsu workspace) say it started from
+  id=$(grep -oE "^# Task T-[0-9]+" <<<"$p" | head -1 | cut -d' ' -f3)
+  { pwd -P; git rev-parse HEAD; if grep -q "your own Jujutsu workspace" <<<"$p"; then jj --ignore-working-copy log --no-graph -r @- -T commit_id; echo; fi; } > "$NOOP_HOME/ran-$id" 2>&1
+  echo '```json
+{"status":"done","summary":"repo work"}
+```'
+elif grep -q "Decision D-" <<<"$p"; then echo '```json
 {"status":"done","summary":"followed owner decision"}
 ```'
 elif grep -q "^# Task T-[0-9]*: SPLIT" <<<"$p" && ! grep -q "Results from delegated subtasks" <<<"$p"; then echo '```json
@@ -46,6 +53,9 @@ cli = "claude"
 batch_minutes = 0
 [idle]
 enabled = false
+[resources]
+workspace_dir = "$W/work"
+scratch_dirs = ["$W/work"]
 F
 # judge uses 'claude' binary directly → shim PATH
 mkdir -p "$W/bin"; ln -s "$W/fake-agent" "$W/bin/claude"; export PATH="$W/bin:$PATH"
@@ -92,4 +102,31 @@ grep -q "Results from delegated subtasks" tasks/done/$SPL.md
 NOOP_HOME="$W/w2" HUB_DATA="$W/w2/data" HUB_HOST=w2 bun "$SRC/src/cli.ts" init --worker http://unused --token x >/dev/null
 cmp tasks/done/T-0001.md "$W/w2/data/tasks/done/T-0001.md"
 test ! -e "$W/w2/data/config.local.toml.pc" && ! grep -q fake-agent "$W/w2/data/config.local.toml"
+# repo tasks: a Git worktree by default; with workspace_backend = "jj" a Jujutsu workspace, only where jj is usable
+git init -q -b develop "$W/src" && git -C "$W/src" -c user.email=t@t -c user.name=t commit -q --no-gpg-sign --allow-empty -m init
+git init -q --bare -b develop "$W/origin.git" && git -C "$W/src" remote add origin "$W/origin.git" && git -C "$W/src" push -q -u origin develop
+BASE=$(git -C "$W/src" rev-parse HEAD); WR=$(cd "$W" && pwd -P)
+echo 'workspace_backend = "jj"' >> config.local.toml # the last section is [resources]
+mkdir -p "$W/oldjj"; printf '#!/bin/sh\necho "jj 0.1.0"\n' > "$W/oldjj/jj"; chmod +x "$W/oldjj/jj"
+RT=$(hub add "REPO task on Git" --repo "$W/src" | tail -1)
+# once nothing else is left to run, the tick that starts nothing says why
+PATH="$W/oldjj:$PATH" tick_until 'grep -q "jj 0.1.0 is not the tested jj 0.48" journal/*.md'
+grep -q "jj 0.1.0 is not the tested jj 0.48" journal/*.md
+test -f tasks/inbox/$RT.md && test ! -e "$W/work/src-$RT"       # never claimed: left for a machine that can run it
+test "$(bun -e "import {Database} from 'bun:sqlite'; console.log(new Database('$W/worker.sqlite').query(\"SELECT COUNT(*) AS n FROM history WHERE path = 'tasks/active/$RT.md'\").get().n)")" = 0
+sed -i.bak '/^workspace_backend/d' config.local.toml && rm config.local.toml.bak
+tick_until "test -f tasks/done/$RT.md"
+test "$(cat "$W/ran-$RT")" = "$WR/work/src-$RT
+$BASE"
+if [ "${NOOP_TEST_JJ:-}" = 1 ]; then
+  export JJ_CONFIG=/dev/null JJ_USER=noop JJ_EMAIL=noop@example.invalid
+  echo 'workspace_backend = "jj"' >> config.local.toml
+  JT=$(hub add "REPO task on Jujutsu" --repo "$W/src" | tail -1)
+  tick_until "test -f tasks/done/$JT.md"
+  test "$(cat "$W/ran-$JT")" = "$WR/work/src-$JT
+$BASE
+$BASE"
+  test -d "$W/work/src-$JT/.jj" && test ! -e "$W/src/.jj"
+  hub workspaces | grep -q "jj $WR/work/src-$JT  ($JT, started at ${BASE:0:9}"
+else echo "SKIP: Jujutsu task workspace (set NOOP_TEST_JJ=1 with jj 0.48 on PATH)"; fi
 echo "E2E OK"; cat journal/*.md

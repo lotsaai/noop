@@ -23,6 +23,9 @@ caps = []                             # extra capability tags, e.g. ["gpu", "doc
 [resources]
 work_dirs = ["~/work"]                # where repo target/ and node_modules/ live (Codex may write there too)
 # workspace_dir = "~/.noop/work"      # every task's own worktree and scratch; delete it to clear all of Noop's copies
+# workspace_backend = "git"           # "jj" (opt-in, per machine in config.local.toml): new repo tasks get Git-colocated
+#                                     # Jujutsu workspaces of a Noop-owned clone; needs jj 0.48 on PATH. Existing
+#                                     # workspaces keep their backend; [gates] direct_push repos stay on Git
 disk_min_gb = 30                      # below this → tiered cleanup
 disk_min_pct = 10
 disk_hard_min_gb = 5                  # below this → stop starting new agents

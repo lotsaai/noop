@@ -932,6 +932,18 @@ test("every way of pushing to main or master is gated; agent branches and noop p
   expect(relaxed.some((r) => ruleHits(r, "git push origin HEAD:main"))).toBe(false);
 });
 
+test("Jujutsu publishing is gated even after an owner decision; a jj workspace still pushes its feature branch with git", () => {
+  for (const override of [false, true]) {
+    const rules = cliCommand("claude", {} as Cfg, override).filter((a) => a.startsWith("Bash("));
+    const gated = (c: string) => rules.some((r) => ruleHits(r, c));
+    for (const c of ["jj git push", "jj git push --bookmark agent/x", "jj git push --all", "jj -R /w/app-T-1 git push",
+      "jj --ignore-working-copy git push -c @-", "jj util exec -- git push origin main", "jj -R /w util exec -- git push origin main"])
+      expect([override, c, gated(c)]).toEqual([override, c, true]);
+    for (const c of ["git push origin agent/T-1-x", "jj bookmark create agent/T-1-x -r @-", "jj commit -m x", "jj git fetch", "git log -1 agent/T-1-x"])
+      expect([override, c, gated(c)]).toEqual([override, c, false]);
+  }
+});
+
 test("a model-emitted followup without a title cannot abort the run", async () => {
   const { asText, newTask, readDoc, P } = await import("../src/core");
   const { followupsOf } = await import("../src/cli");

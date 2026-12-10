@@ -287,6 +287,123 @@ test.skipIf(!Bun.which("jj"))("reapScratch keeps a real colocated jj checkout ne
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
+// Noop's own Jujutsu workspaces (workspaces.ts) are removed only when provably untouched. Real jj 0.48, local origin;
+// run with NOOP_TEST_JJ=1 so a machine without jj never counts as a verified run.
+const JJ = process.env.NOOP_TEST_JJ === "1";
+if (JJ && !Bun.which("jj")) throw new Error("NOOP_TEST_JJ=1 but jj is not on PATH");
+const jjTest = JJ ? test : test.skip;
+
+async function jjTasks(ids: string[]) {
+  const { $ } = require("bun");
+  const { realpathSync } = require("node:fs");
+  const { taskWorkspace } = await import("../src/workspaces");
+  Object.assign(process.env, { JJ_CONFIG: "/dev/null", JJ_USER: "t", JJ_EMAIL: "t@t" });
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "noop-reclaim-jj-")));
+  process.env.NOOP_HOME = join(home, "noop");
+  const src = join(home, "app"), root = join(home, "noop", "work");
+  mkdirSync(join(src, "sub"), { recursive: true });
+  writeFileSync(join(src, "README.md"), "v1");
+  writeFileSync(join(src, "sub", "file.txt"), "nested");
+  await $`git init -q -b develop ${src} && git init -q --bare -b develop ${src}-origin.git && git -C ${src} remote add origin ${src}-origin.git`.quiet();
+  await $`git -C ${src} add . && git -C ${src} -c user.email=t@t -c user.name=t commit -q --no-gpg-sign -m v1 && git -C ${src} push -q -u origin develop`.quiet();
+  const cfg = { resources: { workspace_dir: root, scratch_dirs: [root], workspace_backend: "jj" } };
+  for (const id of ids) expect((await taskWorkspace({ id, repo: src }, cfg, "/hub")).ok).toBe(true);
+  const clone = join(home, "noop", "jj", "clones", readdirSync(join(home, "noop", "jj", "clones"))[0]);
+  const sh = (dir: string, cmd: string) => require("node:child_process").execSync(cmd, { cwd: dir, stdio: "pipe", env: process.env }).toString().trim();
+  const registered = () => sh(clone, `jj --ignore-working-copy workspace list -T 'name ++ "\\n"'`).split("\n").filter((n: string) => n !== "default").map((n: string) => n.replace(/-[0-9a-f]{8}$/, "")).sort();
+  const worktrees = () => sh(clone, "git worktree list --porcelain").split("\n").filter((l: string) => l.startsWith("worktree ")).map((l: string) => l.slice(9)).sort();
+  const reap = () => require("../src/resources").reapScratch(cfg, new Set(), true);
+  return { home, root, clone, dir: (id: string) => join(root, `app-${id}`), sh, registered, worktrees, reap };
+}
+
+jjTest("a closed task's jj workspace is reclaimed only when untouched; anything changed, broken, unregistered, open or recent stays", async () => {
+  const { home, root, clone, dir, sh, registered, worktrees, reap } = await jjTasks(["T-41", "T-42", "T-43", "T-44", "T-45", "T-46", "T-47", "T-48", "T-49", "T-50", "T-51"]);
+  const { writeDoc, P } = await import("../src/core");
+  const { jjWorkspaces } = await import("../src/workspaces");
+  const HOME0 = process.env.NOOP_HOME;
+  try {
+    writeFileSync(join(dir("T-42"), "notes.txt"), "untracked, never snapshotted");
+    writeFileSync(join(dir("T-43"), "README.md"), "snapshotted edit");
+    sh(dir("T-43"), "jj status");
+    writeFileSync(join(dir("T-44"), "README.md"), "recorded");
+    sh(dir("T-44"), "jj commit -m wip");
+    // a conflicted working copy on the recorded start commit
+    const base = sh(dir("T-45"), "jj --ignore-working-copy log --no-graph -r @- -T commit_id");
+    writeFileSync(join(dir("T-45"), "README.md"), "a"); sh(dir("T-45"), "jj commit -m a");
+    const a = sh(dir("T-45"), "jj --ignore-working-copy log --no-graph -r @- -T commit_id");
+    sh(dir("T-45"), `jj new ${base}`); writeFileSync(join(dir("T-45"), "README.md"), "b"); sh(dir("T-45"), "jj commit -m b");
+    const b = sh(dir("T-45"), "jj --ignore-working-copy log --no-graph -r @- -T commit_id");
+    sh(dir("T-45"), `jj new ${a} ${b} -m merge`);
+    const m = sh(dir("T-45"), "jj --ignore-working-copy log --no-graph -r @ -T commit_id");
+    sh(dir("T-45"), `jj new ${base}`); sh(dir("T-45"), `jj restore --from ${m}`);
+    expect(sh(dir("T-45"), "jj --ignore-working-copy log --no-graph -r @ -T 'conflict ++ \" \" ++ parents.map(|c| c.commit_id()).join(\",\")'")).toBe(`true ${base}`);
+    sh(dir("T-46"), "jj describe -m notes");
+    // a change put into its working-copy commit from another workspace: the files on disk, and so Git, see nothing
+    const wip = sh(dir("T-44"), "jj --ignore-working-copy log --no-graph -r @- -T commit_id");
+    sh(clone, `jj --ignore-working-copy restore --from ${wip} --into '"${jjWorkspaces().find((w) => w.task === "T-51")!.name}"@'`);
+    expect(sh(dir("T-51"), "git status --porcelain")).toBe("");
+    rmSync(join(dir("T-47"), ".jj", "repo")); // jj cannot read it any more
+    const name48 = jjWorkspaces().find((w) => w.task === "T-48")!.name;
+    sh(clone, `jj --ignore-working-copy workspace forget ${name48}`); // deregistered behind Noop's back
+    writeDoc(P("tasks", "active", "T-49.md"), { id: "T-49", title: "still open" }, "");
+    for (const id of ["T-41", "T-42", "T-43", "T-44", "T-45", "T-46", "T-47", "T-48", "T-49", "T-51"]) ageTree(dir(id), new Date(Date.now() - 30 * 86400e3)); // T-50 stays recent
+    const freed = parseInt(sh(root, "du -sk app-T-41")) * 1024;
+    const res = await reap();
+    expect(res.removed).toBe(1);
+    expect(res.bytes).toBe(freed);
+    expect(readdirSync(root).sort()).toEqual(["T-42", "T-43", "T-44", "T-45", "T-46", "T-47", "T-48", "T-49", "T-50", "T-51"].map((id) => `app-${id}`));
+    // the untouched one is gone from disk, jj, Git and the records; the shared clone stays
+    expect(registered()).toEqual(["T-42", "T-43", "T-44", "T-45", "T-46", "T-47", "T-49", "T-50", "T-51"]);
+    expect(worktrees()).not.toContain(dir("T-41"));
+    expect(jjWorkspaces().map((w) => w.task).sort()).toEqual(["T-42", "T-43", "T-44", "T-45", "T-46", "T-47", "T-48", "T-49", "T-50", "T-51"]);
+    expect(existsSync(join(clone, ".jj", "repo"))).toBe(true);
+    // every other byte is where it was
+    expect(readFileSync(join(dir("T-42"), "notes.txt"), "utf8")).toBe("untracked, never snapshotted");
+    expect(readFileSync(join(dir("T-43"), "README.md"), "utf8")).toBe("snapshotted edit");
+    expect(sh(dir("T-44"), "git log -1 --format=%s HEAD")).toBe("wip");
+    expect(sh(dir("T-46"), "jj --ignore-working-copy log --no-graph -r @ -T description")).toBe("notes");
+    for (const id of ["T-47", "T-48", "T-49", "T-50"]) expect(readFileSync(join(dir(id), "sub", "file.txt"), "utf8")).toBe("nested");
+  } finally {
+    rmSync(P("tasks", "active", "T-49.md"), { force: true });
+    process.env.NOOP_HOME = HOME0;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+jjTest("a reclaim cut short while deleting or before deregistering is finished by the next pass", async () => {
+  const { home, root, dir, registered, worktrees, reap } = await jjTasks(["T-61", "T-62"]);
+  const { jjWorkspaces } = await import("../src/workspaces");
+  const HOME0 = process.env.NOOP_HOME, PATH0 = process.env.PATH;
+  const bin = mkdtempSync(join(tmpdir(), "noop-cut-"));
+  try {
+    // T-61: a jj that fails `workspace forget`; T-62: a folder that cannot be deleted all the way
+    writeFileSync(join(bin, "jj"), `#!/bin/sh\ncase "$*" in *"workspace forget"*) exit 9 ;; esac\nexec "${Bun.which("jj")}" "$@"\n`);
+    chmodSync(join(bin, "jj"), 0o755);
+    chmodSync(join(dir("T-62"), "sub"), 0o500);
+    for (const id of ["T-61", "T-62"]) ageTree(dir(id), new Date(Date.now() - 30 * 86400e3));
+    process.env.PATH = `${bin}:${PATH0}`;
+    expect((await reap()).removed).toBe(0);
+    process.env.PATH = PATH0;
+    expect(existsSync(dir("T-61"))).toBe(false); // the folder went first; its registration and record wait for the retry
+    expect(existsSync(dir("T-62"))).toBe(false);
+    const aside = readdirSync(root).filter((n) => n.startsWith("."));
+    expect(aside).toEqual([".noop-removing-app-T-62"]); // what was left of it, set aside
+    expect(registered()).toEqual(["T-61", "T-62"]);
+    expect(jjWorkspaces().map((w) => w.task).sort()).toEqual(["T-61", "T-62"]);
+    chmodSync(join(root, aside[0], "sub"), 0o755);
+    expect((await reap()).removed).toBe(2);
+    expect(readdirSync(root)).toEqual([]);
+    expect(registered()).toEqual([]);
+    expect(worktrees()).toHaveLength(1); // the clone itself
+    expect(jjWorkspaces()).toEqual([]);
+  } finally {
+    process.env.PATH = PATH0;
+    process.env.NOOP_HOME = HOME0;
+    try { chmodSync(join(root, ".noop-removing-app-T-62", "sub"), 0o755); } catch {}
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("gitWork treats broken worktrees as files and merged or closed PR branches as pushed", async () => {
   const { gitWork, brokenWorktree } = require("../src/resources");
   const { $ } = require("bun");

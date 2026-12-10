@@ -41,7 +41,7 @@ import { accountEnv, accountsStatus, classify, failoverAccount, networkBlocked, 
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
 import { replyCmd, sendCmd, superviseSlack, threadCmd } from "./slack";
-import { strayWorkspaces, taskWorkspace, workspaceRoot } from "./workspaces";
+import { jjWorkspaces, strayWorkspaces, taskWorkspace, workspaceBlocker, workspaceRoot } from "./workspaces";
 
 // ------------------------------------------------------------------ routines (scheduled task generators)
 const STATE = P("logs", "routine-state.json");
@@ -230,10 +230,23 @@ async function processTask(path: string, cfg: Cfg, host: string) {
   const promptBody = meta.requeue_note ? `${body}\n\n> ${meta.requeue_note}\n` : body;
   let cli = acct.cli, out = "", res!: ReturnType<typeof parseResult>;
   // a repo task works in its own worktree under ~/.noop/work, never in the owner's checkout
-  const cwd = await taskWorkspace(meta, cfg, P(), (line) => journal(host, `⚠️ ${meta.id} ${line}`));
-  const promptMeta = { ...meta, workspace: cwd };
+  const ws = await taskWorkspace(meta, cfg, P(), (line) => journal(host, `⚠️ ${meta.id} ${line}`));
   // the owner may rename it while it runs: every write of this file below takes the title the file has now
   const keepTitle = () => { const t = existsSync(path) ? readDoc(path).meta.title : ""; if (t) meta.title = t; };
+  if (!ws.ok) { // no agent anywhere else, and no retry every tick: the task fails once with the reason
+    await locked(async () => {
+      await _pull();
+      keepTitle();
+      if (existsSync(path)) unlinkSync(path);
+      writeDoc(P("tasks", "failed", `${meta.id}.md`), { ...meta, finished: now(), status: "failed", requeue_note: undefined },
+        `${body}\n\n## Run ${now()} · ${host}\n**failed** — ${ws.reason}\n`);
+      journal(host, `❌ ${meta.id} ${ws.reason}`);
+      await _commitPush(`[${host}] failed ${meta.id}: ${meta.title}`);
+    });
+    return;
+  }
+  const cwd = ws.cwd;
+  const promptMeta = { ...meta, workspace: cwd, workspace_kind: ws.kind };
   for (let hop = 0; ; hop++) { // quota / login trouble: switch account or CLI on this host instead of waiting it out
     cli = acct.cli;
     // a pi account is a model (`model = "provider/id"`): that is what runs, whatever [clis.pi] says
@@ -1018,12 +1031,17 @@ export async function tick(cfg: Cfg, background = false) {
     // the account check depends only on the task's CLIs and member policy: ask once per kind, not per queued task
     // (on macOS a parked subscription's check starts a `security` process)
     const startable = new Map<string, boolean>();
+    let noWorkspace = "";
     const canStart = (m: Record<string, string>) => {
+      // e.g. jj selected but not installed here: the task stays queued for another machine instead of failing
+      const why = workspaceBlocker({ id: m.id, repo: m.repo }, cfg);
+      if (why) { noWorkspace = why; return false; }
       const k = JSON.stringify([allowedClis(m, cfg), cfg.clis?.agents?.[m.agent || "lead"] ?? null]);
       if (!startable.has(k)) startable.set(k, !!taskAccount(cfg, m));
       return startable.get(k)!;
     };
     const t = pickTask(cfg, pressureOf(s), canRunHeavy(s, cfg, running), running, canStart);
+    if (!t && noWorkspace) { stall = L(`no workspace can be made here for the queued repo tasks: ${noWorkspace}`, `本机无法为排队的仓库任务创建工作区：${noWorkspace}`); break; }
     if (!t && running === 0 && pickTask(cfg, pressureOf(s), canRunHeavy(s, cfg, running), running)) { stall = L("no usable AI account for the queued tasks' CLIs", "排队任务允许的 CLI 在本机都没有可用账户"); break; }
     if (!t) { stall = running > 0 ? L("no queued task this host can run now (an exclusive task may be waiting for this host to drain)", "队列里没有本机现在能跑的任务（可能有独占任务在等本机空闲）") : L("no queued task this host can run now", "队列里没有本机现在能跑的任务"); break; }
     const active = await claim(t, host);
@@ -1514,7 +1532,7 @@ const HELP = `Noop — your own AI team
   noop metrics [days]         per-agent success, judge vs owner decisions (feeds self-evolution)
   noop usage                  weekly usage report (also posted every Monday by the built-in routine)
   noop agents                 list fleet members
-  noop workspaces             where task worktrees live (~/.noop/work) and any left outside it, e.g. next to your repos (lists only)
+  noop workspaces             where task worktrees live (~/.noop/work), its Jujutsu workspaces, and any left outside it, e.g. next to your repos (lists only)
   noop pr merge <PR url> [--dry-run]  merge a green PR in a repo listed in [gates] agent_merge (gh pr merge stays denied to agents)
   noop push [--dry-run]               push this checkout's HEAD to the default branch of a repo listed in [gates] direct_push
   noop notify "text"          test Slack/Discord
@@ -1704,7 +1722,8 @@ async function main() {
     case "notify": return void console.log(await notify(rest.join(" "), cfg));
     case "workspaces": {
       const stray = await strayWorkspaces(cfg);
-      console.log(`Noop workspaces: ${workspaceRoot(cfg)}`);
+      console.log(`Noop workspaces: ${workspaceRoot(cfg)} (new repo tasks get ${cfg.resources?.workspace_backend ?? "git"} workspaces)`);
+      for (const w of jjWorkspaces()) console.log(`  jj ${w.path}  (${w.task}, started at ${w.base.slice(0, 9)} of ${w.source})`);
       if (!stray.length) return void console.log("Nothing left outside it.");
       console.log(`Left outside it (${stray.length}; nothing was removed):`);
       for (const s of stray) console.log(`  ${s.kind.padEnd(15)} ${s.path}${s.repo ? `  (of ${s.repo})` : ""}`);

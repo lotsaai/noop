@@ -237,10 +237,18 @@ export function startModel(cli: string, cmd: string[], codexHome?: string): stri
  *  delete them all at once; the owner's own checkouts (and the folders around them) are never written to. */
 export function workspaceNote(meta: Record<string, string | undefined>, root = ROOT): string {
   const ws = meta.workspace || root;
+  // `workspace_kind` is what taskWorkspace actually made, not the current setting: a resumed task keeps its backend
+  const jj = meta.workspace_kind === "jj";
+  const owner = `${meta.repo} is the owner's checkout: never switch its branch, write files in it, or create worktrees or folders inside it or next to it (no \`../<repo>-x\`).`;
   const repoLine = meta.repo && meta.workspace
-    ? `${ws} — your own git worktree of ${meta.repo}, made by Noop for this task (detached at the remote's default branch: fetch and create your branch here). ${meta.repo} is the owner's checkout: never switch its branch, write files in it, or create worktrees or folders inside it or next to it (no \`../<repo>-x\`).`
+    ? jj
+      ? `${ws} — your own Jujutsu workspace of ${meta.repo}, colocated with Git, made by Noop for this task (its working-copy change sits on the remote's default branch). Record work with jj (\`jj commit -m ...\`); git and gh work here too. To publish, point a branch at the finished change (\`jj bookmark create <branch> -r @-\`), check that \`git log -1 <branch>\` shows it, then \`git push origin <branch>\` (\`jj git push\` is denied). ${owner}`
+      : `${ws} — your own git worktree of ${meta.repo}, made by Noop for this task (detached at the remote's default branch: fetch and create your branch here). ${owner}`
     : ws;
-  return `${repoLine}   Scratch space (more checkouts, worktrees, logs, build targets): ~/.noop/work only — never the owner's source folders, never inside the hub folder ${root}, which syncs to the cloud. Name anything you add there after the task (e.g. ~/.noop/work/<repo>-${meta.id}, ~/.noop/work/${meta.id}-logs); if you need a second worktree, \`git worktree add ~/.noop/work/<repo>-${meta.id}-2\`. Remove extra worktrees (\`git worktree remove\`) once their branch is pushed and you return done; Noop removes the task's own workspace after the task closes.`;
+  const more = jj
+    ? `if you need a second working copy, \`jj workspace add ~/.noop/work/<repo>-${meta.id}-2\`; once its branch is pushed, \`jj workspace forget\` it and delete its folder. Noop removes the task's own workspace after the task closes only if it holds no change.`
+    : `if you need a second worktree, \`git worktree add ~/.noop/work/<repo>-${meta.id}-2\`. Remove extra worktrees (\`git worktree remove\`) once their branch is pushed and you return done; Noop removes the task's own workspace after the task closes.`;
+  return `${repoLine}   Scratch space (more checkouts, worktrees, logs, build targets): ~/.noop/work only — never the owner's source folders, never inside the hub folder ${root}, which syncs to the cloud. Name anything you add there after the task (e.g. ~/.noop/work/<repo>-${meta.id}, ~/.noop/work/${meta.id}-logs); ${more}`;
 }
 
 /** Running agent processes by task id (so the owner can cancel one). */

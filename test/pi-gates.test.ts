@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import piGates, { PI_HOOK_ENV, blockReason, deniedBy, readHook, unenforceable } from "../src/pi-gates";
-import { DEFAULT_GATES } from "../src/gates";
+import { ALWAYS_GATES, DEFAULT_GATES } from "../src/gates";
 import { GH_REST_GATES } from "../src/github";
 
 const DENY = [...DEFAULT_GATES, ...GH_REST_GATES];
@@ -38,8 +38,25 @@ test("pi gates deny what Claude Code's --disallowedTools denies", () => {
     ["gh api /repos/o/r", "Bash(gh api /repos/:*)"],
     ["gh api users/x", "Bash(gh api users/:*)"],
     ["gh api --paginate search/issues", "Bash(gh api --paginate:*)"],
+    ["jj git push", "Bash(jj git push:*)"],
+    ["jj git push --bookmark agent/x", "Bash(jj git push:*)"],
+    ["jj --ignore-working-copy git push", "Bash(jj * git push)"],
+    ["jj -R /w/app-T-1 git push --all", "Bash(jj * git push *)"],
+    ["cd /w && jj git push -c @-", "Bash(jj git push:*)"],
+    ["jj util exec -- git push origin main", "Bash(jj * git push *)"],
+    ["jj util exec -- gh pr merge 1", "Bash(jj util exec:*)"],
+    ["jj -R /w util exec -- sh -c x", "Bash(jj * util exec *)"],
   ];
   for (const [cmd, rule] of cases) expect([cmd, deniedBy(cmd, DENY)]).toEqual([cmd, rule]);
+});
+
+test("pi gates let a Jujutsu workspace publish a feature branch with git", () => {
+  for (const cmd of ["jj commit -m x", "jj bookmark create agent/T-1-x -r @-", "jj git fetch", "jj -R /w log -r @-", "git log -1 agent/T-1-x",
+    "git push origin agent/T-1-x", "git push -u origin agent/T-1-x"]) {
+    expect([cmd, deniedBy(cmd, DENY)]).toEqual([cmd, undefined]);
+  }
+  // an owner decision never opens them: jj publishing is not an approvable gate
+  expect(deniedBy("jj git push", ALWAYS_GATES)).toBe("Bash(jj git push:*)");
 });
 
 test("pi gates leave branch pushes and harmless commands alone", () => {

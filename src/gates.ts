@@ -45,6 +45,15 @@ export const ALWAYS_GATES = [
   // Agents kill their own processes by PID instead.
   "Bash(pkill:*)",
   "Bash(killall:*)",
+  // Jujutsu publishing goes around the git push gates above (`jj git push`, `jj util exec -- git push origin main`):
+  // agents push a bookmark with git instead. Only Claude Code and pi enforce these, and a jj alias that runs either
+  // is not caught, so they do not replace server-side branch protection.
+  "Bash(jj git push:*)",
+  "Bash(jj * git push)",
+  "Bash(jj * git push *)",
+  "Bash(jj util exec:*)",
+  "Bash(jj * util exec)",
+  "Bash(jj * util exec *)",
 ];
 
 export const DEFAULT_GATES = [...APPROVABLE_GATES, ...ALWAYS_GATES];
