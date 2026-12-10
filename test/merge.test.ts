@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fromGitea, giteaUrl, repoFromRemote } from "../src/forge";
 import { agentMergeRepos, mergePrompt, mergeRefusals, parsePrRef, pushCmd, type PrState } from "../src/merge";
 
@@ -90,6 +93,9 @@ describe("direct_push", () => {
     expect(repoFromRemote("https://example.com/x/y")).toBe("example.com/x/y"); // any non-GitHub host is keyed as Gitea
     expect(repoFromRemote("git@code.lotsa.ai:Lotsa-Deal/plumbing.lotsa.deal.git")).toBe("code.lotsa.ai/lotsa-deal/plumbing.lotsa.deal");
     expect(repoFromRemote("ssh://git@code.lotsa.ai:2222/o/r.git")).toBe("code.lotsa.ai/o/r");
+    // the key has no port: a web port could be another instance on the same host
+    expect(repoFromRemote("https://code.lotsa.ai:3000/o/r.git")).toBeNull();
+    expect(repoFromRemote("https://github.com:443/o/r.git")).toBe("o/r");
     expect(repoFromRemote("/home/me/src/repo")).toBeNull();
     expect(repoFromRemote("https://evil.example/github.com/longbridge/nsh-docs")).toBeNull();
   });
@@ -107,5 +113,36 @@ describe("direct_push", () => {
   test("prompt explains noop push for direct_push repos", () => {
     expect(mergePrompt(docs)).toContain("noop push");
     expect(mergePrompt({ gates: { direct_push: ["longbridge/nsh-docs"] } })).toContain("longbridge/nsh-docs");
+  });
+});
+
+describe("prMergeCmd on Gitea", () => {
+  // a fake gt on PATH: view and checks answer from env, every call is logged
+  // Bun.spawn ignores a PATH set in this process, so the merge runs in a child that has the fake gt first on PATH
+  const merge = (checksSha: string): [string, string] => {
+    const dir = mkdtempSync(join(tmpdir(), "noop-gt-")), log = join(dir, "log");
+    writeFileSync(log, "");
+    writeFileSync(join(dir, "gt"), `#!/bin/sh
+echo "$@" >> ${log}
+case "$2" in
+  view) echo '{"state":"open","draft":false,"mergeable":true,"review_decision":"","head_sha":"aaa111"}';;
+  checks) echo '[{"name":"ci","state":"success","sha":"${checksSha}"}]';;
+esac`);
+    chmodSync(join(dir, "gt"), 0o755);
+    const src = join(import.meta.dir, "../src/merge.ts");
+    const js = `const { prMergeCmd } = await import(${JSON.stringify(src)});
+console.log(await prMergeCmd({ gates: { agent_merge: ["code.lotsa.ai/o/r"] } }, "https://code.lotsa.ai/o/r/pulls/3", {}).catch((e) => e.message));`;
+    const r = Bun.spawnSync([process.execPath, "-e", js], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    return [r.stdout.toString().trim() + r.stderr.toString(), readFileSync(log, "utf8")];
+  };
+  test("merges at the viewed head with --yes, as gt cannot prompt", () => {
+    const [out, log] = merge("aaa111");
+    expect(out).toBe("merged code.lotsa.ai/o/r#3 at aaa111 (--squash)");
+    expect(log).toContain("pr merge 3 -R https://code.lotsa.ai/o/r --squash --match-head-commit aaa111 --yes");
+  });
+  test("refuses when the checks belong to another head", () => {
+    const [out, log] = merge("bbb222");
+    expect(out).toContain("moved while reading its checks");
+    expect(log).not.toContain("pr merge");
   });
 });

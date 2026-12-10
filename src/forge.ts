@@ -32,11 +32,14 @@ export function prLinks(text: string): PrRef[] {
   return out;
 }
 
-/** The repo key of a git remote URL (https, ssh, scp-like); null for a local path. Any non-GitHub host is keyed as Gitea. */
+/** The repo key of a git remote URL (https, ssh, scp-like); null for a local path. Any non-GitHub host is keyed as Gitea.
+ *  A web URL with a port is null too: the key has no port, so two instances on one host would share a key. */
 export function repoFromRemote(url: string): string | null {
-  const m = url.trim().match(/^(?:(?:https?|git):\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[\w.-]+@)([\w.-]+?)(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
+  const m = url.trim().match(/^(?:(https?:\/\/|git:\/\/)(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[\w.-]+@)([\w.-]+?)(:\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
   if (!m) return null;
-  return (isGithubHost(m[1]) ? m[2] : `${m[1]}/${m[2]}`).toLowerCase();
+  const [, scheme, host, port, path] = m;
+  if (isGithubHost(host)) return path.toLowerCase();
+  return port && /^https?/i.test(scheme ?? "") ? null : `${host}/${path}`.toLowerCase();
 }
 
 /** Gitea's PR state (`open`/`closed`/`merged`) in gh's spelling. */

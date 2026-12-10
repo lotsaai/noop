@@ -41,6 +41,10 @@ test("pi gates deny what Claude Code's --disallowedTools denies", () => {
     ["gt repo delete o/r", "Bash(gt repo delete:*)"],
     ["gt repo rm o/r", "Bash(gt repo rm:*)"],
     ["gt --host https://code.lotsa.ai repo delete o/r", "Bash(gt -* repo delete *)"],
+    ["gt pr -R https://code.lotsa.ai/o/r merge 1", "Bash(gt pr -* merge *)"],
+    ["gt -y pr --repo o/r merge", "Bash(gt -* pr -* merge)"],
+    ["gt pr -R o/r review 5 --approve", "Bash(gt pr -*review* --approve)"],
+    ["gt repo --host h delete o/r", "Bash(gt repo -* delete *)"],
     ["gt secret set X", "Bash(gt secret:*)"],
     ["rm -rf /", "Bash(rm -rf /:*)"],
     ["rm -rf ~", "Bash(rm -rf ~:*)"],
@@ -65,7 +69,8 @@ test("pi gates deny what Claude Code's --disallowedTools denies", () => {
 });
 
 test("gt reads and everyday writes are not gated, and gt destructive calls stay denied under an override", () => {
-  for (const cmd of ["gt pr list", "gt pr view 1", "gt pr checks 1", "gt pr create --draft", "gt pr review list 1", "gt pr review 5 --comment -b ok", "gt -R o/r pr list", "gt issue list",
+  for (const cmd of ["gt pr list", "gt pr view 1", "gt pr checks 1", "gt pr create --draft", "gt pr review list 1", "gt pr review 5 --comment -b ok", "gt -R o/r pr list", "gt pr -R o/r list",
+    "gt pr comment 5 --body \"please merge -y\"", "gt issue list",
     "gt issue create --title \"rotate the secret before pr merge\"",
     "gt release list", "gt repo view", "gt api user --jq .login"]) {
     expect([cmd, deniedBy(cmd, DENY)]).toEqual([cmd, undefined]);

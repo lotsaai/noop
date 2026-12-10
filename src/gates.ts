@@ -18,13 +18,20 @@ export function defaultBranchPushGates(branches = ["main", "master"]): string[] 
     branches.flatMap((b) => refs(b).flatMap((r) => [`Bash(${push}${r})`, `Bash(${push}${r} *)`])));
 }
 
-/** gt (Gitea's CLI, gitea.com/gitea/cli) takes -R/--repo, --host, --user and --sudo before the command
- *  (`gt -R o/r pr merge 1`), so each command is also denied after leading flags (`gt -…`; not `gt * secret`, which would
- *  also block `gt issue create --title "rotate secret"`). */
-const gtGates = (cmds: string[]) => cmds.flatMap((c) => [`Bash(gt ${c}:*)`, `Bash(gt -* ${c})`, `Bash(gt -* ${c} *)`]);
+/** gt (Gitea's CLI, gitea.com/gitea/cli) takes its flags (-R/--repo, --host, --user, --sudo, --yes, ...) anywhere, also
+ *  between command words (`gt -R o/r pr merge 1`, `gt pr -R o/r merge 1`), so each word may follow flags (`-…`). Flags first
+ *  can over-match text (`gt -R o/r issue create --title "pr merge"` is denied); not `gt * secret`, which would block every
+ *  `gt issue create --title "rotate secret"`. */
+const gtGates = (cmds: string[]) => cmds.flatMap((c) => {
+  const [a, b] = c.split(" ");
+  return ["", "-* "].flatMap((f1) => (b ? ["", "-* "] : [""]).flatMap((f2) => {
+    const cmd = `gt ${f1}${a}${b ? ` ${f2}${b}` : ""}`;
+    return !f1 && !f2 ? [`Bash(${cmd}:*)`] : [`Bash(${cmd})`, `Bash(${cmd} *)`];
+  }));
+});
 
-/** An approving review in any gt spelling: `gt pr review 5 --approve`, `gt pr review submit -a`, `gt -R o/r pr review create 5 --approve`. */
-const GT_APPROVE = ["gt pr review", "gt -*pr review"].flatMap((g) =>
+/** An approving review in any gt spelling: `gt pr review 5 --approve`, `gt pr review submit -a`, `gt -R o/r pr -y review create 5 --approve`. */
+const GT_APPROVE = ["gt pr review", "gt -*pr review", "gt pr -*review", "gt -*pr -*review"].flatMap((g) =>
   ["--approve", "-a"].flatMap((f) => [`Bash(${g}* ${f})`, `Bash(${g}* ${f} *)`]));
 
 /** "Must ask" actions (policies/autonomy.md): an owner decision may approve these for one task. */

@@ -211,8 +211,8 @@ export function trackedPrs(m: Meta, body = ""): string[] {
 function prState(ref: string): string {
   const [repo, n] = ref.split("#");
   const { cli, R } = forgeCli(repo);
-  // Gitea has no closed_at: a closed PR's last update stands in for it
-  if (cli === "gt") try { return Bun.spawnSync(["gt", "pr", "view", n, "-R", R, "--json", "state,merged_at,updated_at", "--jq", '(.state | ascii_upcase) + " " + (if .state == "open" then "" else (.merged_at // .updated_at) end)'], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim(); } catch { return ""; }
+  // shortcut: Gitea's PR has no closed_at, so a PR closed unmerged reads as CLOSED_UNDATED and wakes or closes nothing; read the issue timeline if that matters
+  if (cli === "gt") try { return Bun.spawnSync(["gt", "pr", "view", n, "-R", R, "--json", "state,merged_at", "--jq", 'if .state == "closed" then "CLOSED_UNDATED" else (.state | ascii_upcase) + " " + (.merged_at // "") end'], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim(); } catch { return ""; }
   try { return Bun.spawnSync(["gh", "pr", "view", n, "-R", repo, "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")'], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim(); } catch { return ""; }
 }
 

@@ -307,6 +307,8 @@ test("githubItem: trims gh pr view to a status summary, falls back to the issue"
   });
   expect(gt).toMatchObject({ kind: "pr", state: "OPEN", head: "1f6bdea", author: "miko", checks: { total: 2, failed: 1, pending: 1 } });
   expect(calls).toEqual(["gt pr view 4 -R", "gt pr checks 4 -R"]);
+  const noChecks = await githubItem("code.lotsa.ai/o/r", 4, async (a) => a[1] === "view" ? { state: "open", head_sha: "1" } : null);
+  expect(noChecks.checks).toBe("unavailable"); // a failed checks lookup is not "no checks"
 });
 
 test("system prompt: status questions look things up instead of narrating missing records", async () => {

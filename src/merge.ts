@@ -85,7 +85,8 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
   const why = mergeRefusals(cfg, target.repo, pr);
   if (why.length) throw new Error(`refused to merge ${label}:\n- ${why.join("\n- ")}`);
   if (o.dryRun) return `would merge ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method}): allowed`;
-  const r = await gh(["pr", "merge", String(target.number), "-R", R, `--${method}`, "--match-head-commit", pr!.headRefOid], cli);
+  // gt asks to confirm unless --yes; the checks above are the confirmation
+  const r = await gh(["pr", "merge", String(target.number), "-R", R, `--${method}`, "--match-head-commit", pr!.headRefOid, ...(cli === "gt" ? ["--yes"] : [])], cli);
   if (r.code !== 0) throw new Error(`${cli} pr merge ${label} failed: ${(r.err || r.out).trim()}`);
   return `merged ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method})`;
 }
@@ -93,9 +94,12 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
 async function giteaPrState(n: string, url: string, label: string): Promise<PrState> {
   const v = await gh(["pr", "view", n, "-R", url, "--json", "state,draft,mergeable,review_decision,head_sha"], "gt");
   if (v.code !== 0) throw new Error(`gt pr view ${label} failed: ${v.err.trim()}`);
-  const c = await gh(["pr", "checks", n, "-R", url, "--json", "name,state"], "gt"); // exits 8 while pending, 1 on failure, like gh
+  const c = await gh(["pr", "checks", n, "-R", url, "--json", "name,state,sha"], "gt"); // exits 8 while pending, 1 on failure, like gh
   if (![0, 1, 8].includes(c.code) || !c.out.trim()) throw new Error(`gt pr checks ${label} failed: ${c.err.trim()}`);
-  return fromGitea(JSON.parse(v.out), JSON.parse(c.out || "[]"));
+  const pr = JSON.parse(v.out), checks: { name: string; state: string; sha: string }[] = JSON.parse(c.out || "[]");
+  // gt resolves the head again for checks: they must judge the head that view returned and the merge pins
+  if (checks.some((x) => x.sha !== pr.head_sha)) throw new Error(`head of ${label} moved while reading its checks; retry`);
+  return fromGitea(pr, checks);
 }
 
 async function git(cwd: string, args: string[]): Promise<{ code: number; out: string; err: string }> {

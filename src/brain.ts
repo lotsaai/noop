@@ -77,11 +77,11 @@ async function giteaItem(repo: string, url: string, number: number, run: typeof 
   const n = String(number);
   const pr = await run(["pr", "view", n, "-R", url, "--json", "title,state,draft,merged_at,author,review_decision,mergeable,head_sha,updated_at,reviews,comments"], "gt");
   if (pr) {
-    const checks = ((await run(["pr", "checks", n, "-R", url, "--json", "name,state"], "gt", [0, 1, 8])) ?? []) as { state: string }[];
+    const checks = (await run(["pr", "checks", n, "-R", url, "--json", "name,state"], "gt", [0, 1, 8])) as { state: string }[] | null;
     return {
       kind: "pr", repo, number, title: pr.title, state: giteaState(pr.state), draft: pr.draft, merged_at: pr.merged_at,
       author: pr.author, review_decision: pr.review_decision || null, mergeable: pr.mergeable, head: String(pr.head_sha ?? "").slice(0, 7), updated_at: pr.updated_at,
-      checks: { total: checks.length, failed: checks.filter((c) => /failure|error/.test(c.state)).length, pending: checks.filter((c) => c.state === "pending").length },
+      checks: checks ? { total: checks.length, failed: checks.filter((c) => /failure|error/.test(c.state)).length, pending: checks.filter((c) => c.state === "pending").length } : "unavailable",
       reviews: pr.reviews, comments: pr.comments,
     };
   }
