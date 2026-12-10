@@ -4,6 +4,7 @@
 // Gates are never touched: a supervisor card never sets gate_override, so merge/release/external messages stay gated.
 import { existsSync, unlinkSync } from "node:fs";
 import { type Cfg, type HostBeat, L, P, journal, list, nextId, now, onlineHosts, readDoc, writeDoc } from "./core";
+import { forgeCli, giteaUrl, prLinks } from "./forge";
 
 export type Meta = Record<string, string>;
 export type Task = { meta: Meta; folder: "waiting" | "blocked"; body?: string };
@@ -199,8 +200,8 @@ export function refreshCardFace(card: Meta, tasks: { id: string; title?: string 
 export function trackedPrs(m: Meta, body = ""): string[] {
   const spec = `${m.title ?? ""}\n${body.split("\n## Run ")[0]}\n${m.waiting_on ?? ""}`;
   const out = new Set<string>();
-  for (const x of spec.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g)) out.add(`${x[1]}#${x[2]}`);
-  const repo = m.repo?.match(/^[\w.-]+\/[\w.-]+$/)?.[0];
+  for (const x of prLinks(spec)) out.add(`${x.repo}#${x.number}`);
+  const repo = m.repo?.match(/^[\w.-]+\/[\w.-]+$/)?.[0] ?? (m.repo && giteaUrl(m.repo) ? m.repo : undefined); // o/r, or host/o/r on Gitea
   const t = repo && (m.title ?? "").match(/#(\d+)/);
   if (t) out.add(`${repo}#${t[1]}`);
   return [...out];
@@ -209,6 +210,9 @@ export function trackedPrs(m: Meta, body = ""): string[] {
 /** A merge is a wake-up event, not proof that all acceptance criteria are met. "STATE closedAt", e.g. "MERGED 2026-01-02T03:04:05Z" or "OPEN". */
 function prState(ref: string): string {
   const [repo, n] = ref.split("#");
+  const { cli, R } = forgeCli(repo);
+  // shortcut: Gitea's PR has no closed_at, so a PR closed unmerged reads as CLOSED_UNDATED and wakes or closes nothing; read the issue timeline if that matters
+  if (cli === "gt") try { return Bun.spawnSync(["gt", "pr", "view", n, "-R", R, "--json", "state,merged_at", "--jq", 'if .state == "closed" then "CLOSED_UNDATED" else (.state | ascii_upcase) + " " + (.merged_at // "") end'], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim(); } catch { return ""; }
   try { return Bun.spawnSync(["gh", "pr", "view", n, "-R", repo, "--json", "state,closedAt", "-q", '.state + " " + (.closedAt // "")'], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim(); } catch { return ""; }
 }
 
@@ -221,6 +225,7 @@ export const settledBeforeTask = (m: Meta, closedAt: (string | undefined)[]) =>
     "Approve and run" (fork/first-time contributors, protected environments). One graphql call per PR. */
 function ciNeedsApproval(ref: string): boolean {
   const [full, n] = ref.split("#");
+  if (forgeCli(full).cli === "gt") return false; // shortcut: Gitea's held fork runs are not detected; add a gt api check if they show up
   const [owner, name] = full.split("/");
   const q = `{repository(owner:"${owner}",name:"${name}"){pullRequest(number:${Number(n)}){state commits(last:1){nodes{commit{checkSuites(first:50){nodes{status conclusion}}}}}}}}`;
   try {

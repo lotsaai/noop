@@ -3,6 +3,7 @@
 // in config.toml `[gates] agent_merge = ["owner/repo", …]`; this command checks the repo and the PR in code, then
 // merges pinned to the head SHA it checked. Repos not listed (e.g. longbridge/nsh) still need an owner decision.
 import type { Cfg } from "./core";
+import { forgeCli, fromGitea, prLinks, repoFromRemote } from "./forge";
 
 export type PrState = {
   state: string;
@@ -23,13 +24,14 @@ export const directPushRepos = (cfg: Cfg): string[] => repoList(cfg.gates?.direc
 /** Repos whose PRs `noop pr merge` may merge: `[gates] agent_merge` plus `direct_push`. */
 export const agentMergeRepos = (cfg: Cfg): string[] => [...new Set([...repoList(cfg.gates?.agent_merge), ...directPushRepos(cfg)])];
 
-/** `https://github.com/o/r/pull/12`, `o/r#12`, or `12` with `-R o/r`. */
+/** `https://github.com/o/r/pull/12`, `o/r#12`, or `12` with `-R o/r`; on Gitea `https://host/o/r/pulls/12`,
+ *  `host/o/r#12`, or `12` with `-R host/o/r`. */
 export function parsePrRef(ref: string, repo?: string): { repo: string; number: number } | null {
-  const url = ref.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i);
-  if (url) return { repo: url[1].toLowerCase(), number: Number(url[2]) };
-  const short = ref.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+  const [link] = prLinks(ref.replace(/^(?:http:\/\/)?(?=(?:www\.)?github\.com\/)/i, "https://")); // `noop pr merge github.com/o/r/pull/N` and http:// links always worked
+  if (link) return { repo: link.repo.toLowerCase(), number: link.number };
+  const short = ref.match(/^((?:[\w.-]+\/)?[\w.-]+\/[\w.-]+)#(\d+)$/);
   if (short) return { repo: short[1].toLowerCase(), number: Number(short[2]) };
-  if (/^\d+$/.test(ref) && repo && /^[\w.-]+\/[\w.-]+$/.test(repo)) return { repo: repo.toLowerCase(), number: Number(ref) };
+  if (/^\d+$/.test(ref) && repo && /^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/.test(repo)) return { repo: repo.toLowerCase(), number: Number(ref) };
   return null;
 }
 
@@ -60,8 +62,8 @@ export function mergeRefusals(cfg: Cfg, repo: string, pr: PrState | null): strin
   return why;
 }
 
-async function gh(args: string[]): Promise<{ code: number; out: string; err: string }> {
-  const p = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
+async function gh(args: string[], cli = "gh"): Promise<{ code: number; out: string; err: string }> {
+  const p = Bun.spawn([cli, ...args], { stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
   return { code: await p.exited, out, err };
 }
@@ -72,8 +74,10 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
   const method = o.method ?? "squash";
   if (!["squash", "merge", "rebase"].includes(method)) throw new Error(`unknown --method ${method}`);
   const label = `${target.repo}#${target.number}`;
+  const { cli, R } = forgeCli(target.repo);
   let pr: PrState | null = null;
-  if (agentMergeRepos(cfg).includes(target.repo)) {
+  if (cli === "gt" && agentMergeRepos(cfg).includes(target.repo)) pr = await giteaPrState(String(target.number), R, label);
+  else if (agentMergeRepos(cfg).includes(target.repo)) {
     const r = await gh(["pr", "view", String(target.number), "-R", target.repo, "--json", "state,isDraft,mergeable,mergeStateStatus,reviewDecision,headRefOid,statusCheckRollup"]);
     if (r.code !== 0) throw new Error(`gh pr view ${label} failed: ${r.err.trim()}`);
     pr = JSON.parse(r.out) as PrState;
@@ -81,15 +85,21 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
   const why = mergeRefusals(cfg, target.repo, pr);
   if (why.length) throw new Error(`refused to merge ${label}:\n- ${why.join("\n- ")}`);
   if (o.dryRun) return `would merge ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method}): allowed`;
-  const r = await gh(["pr", "merge", String(target.number), "-R", target.repo, `--${method}`, "--match-head-commit", pr!.headRefOid]);
-  if (r.code !== 0) throw new Error(`gh pr merge ${label} failed: ${(r.err || r.out).trim()}`);
+  // gt asks to confirm unless --yes (the checks above are the confirmation) and would follow the repo's delete-branch default
+  const r = await gh(["pr", "merge", String(target.number), "-R", R, `--${method}`, "--match-head-commit", pr!.headRefOid, ...(cli === "gt" ? ["--delete-branch=false", "--yes"] : [])], cli);
+  if (r.code !== 0) throw new Error(`${cli} pr merge ${label} failed: ${(r.err || r.out).trim()}`);
   return `merged ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method})`;
 }
 
-/** owner/repo from a GitHub remote URL (https or ssh). */
-export function repoFromRemote(url: string): string | null {
-  const m = url.trim().match(/^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
-  return m ? m[1].toLowerCase() : null;
+async function giteaPrState(n: string, url: string, label: string): Promise<PrState> {
+  const v = await gh(["pr", "view", n, "-R", url, "--json", "state,draft,mergeable,review_decision,head_sha"], "gt");
+  if (v.code !== 0) throw new Error(`gt pr view ${label} failed: ${v.err.trim()}`);
+  const c = await gh(["pr", "checks", n, "-R", url, "--json", "name,state,sha"], "gt"); // exits 8 while pending, 1 on failure, like gh
+  if (![0, 1, 8].includes(c.code) || !c.out.trim()) throw new Error(`gt pr checks ${label} failed: ${c.err.trim()}`);
+  const pr = JSON.parse(v.out), checks: { name: string; state: string; sha: string }[] = JSON.parse(c.out || "[]");
+  // gt resolves the head again for checks: they must judge the head that view returned and the merge pins
+  if (checks.some((x) => x.sha !== pr.head_sha)) throw new Error(`head of ${label} moved while reading its checks; retry`);
+  return fromGitea(pr, checks);
 }
 
 async function git(cwd: string, args: string[]): Promise<{ code: number; out: string; err: string }> {
@@ -130,7 +140,7 @@ export function mergePrompt(cfg: Cfg): string {
     : "";
   if (!repos.length) return `# Merging PRs\n${directText}`;
   return `# Merging PRs
-\`gh pr merge\` is denied to you unless an owner decision approved it. In ${repos.join(", ")} the owner lets agents merge green PRs: run \`noop pr merge <PR url>\` (add \`--method merge|rebase\` if the repo disallows squash). It merges only an open, non-draft PR without conflicts or requested changes whose CI checks all passed, pinned to the head it checked. If it refuses, do not work around it: wait for CI or ask the owner. Every other repo still needs the owner's decision.
+\`gh pr merge\` (\`gt pr merge\` on Gitea) is denied to you unless an owner decision approved it. In ${repos.join(", ")} the owner lets agents merge green PRs: run \`noop pr merge <PR url>\` (add \`--method merge|rebase\` if the repo disallows squash). It merges only an open, non-draft PR without conflicts or requested changes whose CI checks all passed, pinned to the head it checked. If it refuses, do not work around it: wait for CI or ask the owner. Every other repo still needs the owner's decision.
 
 ${directText}`;
 }

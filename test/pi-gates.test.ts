@@ -28,6 +28,24 @@ test("pi gates deny what Claude Code's --disallowedTools denies", () => {
     ["gh pr merge 1", "Bash(gh pr merge:*)"],
     ["gh repo delete x", "Bash(gh repo delete:*)"],
     ["gh secret set X", "Bash(gh secret:*)"],
+    ["gt pr merge 1", "Bash(gt pr merge:*)"],
+    ["gt -R https://code.lotsa.ai/o/r pr merge 1", "Bash(gt -* pr merge *)"],
+    ["gt pr review --approve 1", "Bash(gt pr review* --approve *)"],
+    ["gt pr review 5 --approve", "Bash(gt pr review* --approve)"],
+    ["gt pr review submit 5 -a", "Bash(gt pr review* -a)"],
+    ["gt --user u pr review create 5 --approve --yes", "Bash(gt -*pr review* --approve *)"],
+    ["gt release create v1", "Bash(gt release create:*)"],
+    ["gt release new v1", "Bash(gt release new:*)"],
+    ["gt release publish v1", "Bash(gt release publish:*)"],
+    ["gt repo edit --private", "Bash(gt repo edit:*)"],
+    ["gt repo delete o/r", "Bash(gt repo delete:*)"],
+    ["gt repo rm o/r", "Bash(gt repo rm:*)"],
+    ["gt --host https://code.lotsa.ai repo delete o/r", "Bash(gt -* repo delete *)"],
+    ["gt pr -R https://code.lotsa.ai/o/r merge 1", "Bash(gt pr -* merge *)"],
+    ["gt -y pr --repo o/r merge", "Bash(gt -* pr -* merge)"],
+    ["gt pr -R o/r review 5 --approve", "Bash(gt pr -*review* --approve)"],
+    ["gt repo --host h delete o/r", "Bash(gt repo -* delete *)"],
+    ["gt secret set X", "Bash(gt secret:*)"],
     ["rm -rf /", "Bash(rm -rf /:*)"],
     ["rm -rf ~", "Bash(rm -rf ~:*)"],
     ["pkill -f cargo", "Bash(pkill:*)"],
@@ -48,6 +66,18 @@ test("pi gates deny what Claude Code's --disallowedTools denies", () => {
     ["jj -R /w util exec -- sh -c x", "Bash(jj * util exec *)"],
   ];
   for (const [cmd, rule] of cases) expect([cmd, deniedBy(cmd, DENY)]).toEqual([cmd, rule]);
+});
+
+test("gt reads and everyday writes are not gated, and gt destructive calls stay denied under an override", () => {
+  for (const cmd of ["gt pr list", "gt pr view 1", "gt pr checks 1", "gt pr create --draft", "gt pr review list 1", "gt pr review 5 --comment -b ok", "gt -R o/r pr list", "gt pr -R o/r list",
+    "gt pr comment 5 --body \"please merge -y\"", "gt issue list",
+    "gt issue create --title \"rotate the secret before pr merge\"",
+    "gt release list", "gt repo view", "gt api user --jq .login"]) {
+    expect([cmd, deniedBy(cmd, DENY)]).toEqual([cmd, undefined]);
+  }
+  expect(deniedBy("gt repo delete o/r", ALWAYS_GATES)).toBe("Bash(gt repo delete:*)");
+  expect(deniedBy("gt -R o/r repo rm o/r", ALWAYS_GATES)).toBe("Bash(gt -* repo rm *)");
+  expect(deniedBy("gt pr merge 1", ALWAYS_GATES)).toBeUndefined();
 });
 
 test("pi gates let a Jujutsu workspace publish a feature branch with git", () => {

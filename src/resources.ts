@@ -5,6 +5,7 @@ import { availableParallelism, cpus, freemem, homedir, loadavg, tmpdir, totalmem
 import { dirname, join, resolve } from "node:path";
 import { $ } from "bun";
 import { type Cfg, L, P, homeDir, journal } from "./core";
+import { forgeCli, giteaState, repoFromRemote } from "./forge";
 import { jjWorkspaces, reclaimJj } from "./workspaces";
 
 export type Stats = {
@@ -349,26 +350,41 @@ export function brokenWorktree(dir: string): boolean {
 
 /** Finished pull requests a local branch may have been pushed for, as [state, head commit]. A branch named pr-123 /
  *  pr123 is also checked against PR #123. Only MERGED / CLOSED PRs are returned: GitHub keeps their head commits in
- *  refs/pull/N/head even after the head branch is deleted. They never change, so they are cached on disk. */
+ *  refs/pull/N/head even after the head branch is deleted. They never change, so they are cached on disk (GitHub only: a reopened Gitea PR can move its ref). */
 export type PrHeads = (dir: string, branch: string) => Promise<[string, string][]>;
 const prCachePath = () => join(homeDir(), "scratch-pr-heads.json");
 const ghPrHeads: PrHeads = async (dir, branch) => {
   const url = (await $`git -C ${dir} remote get-url origin`.quiet().nothrow()).stdout.toString().trim();
-  if (!/github\.com[:/]/.test(url)) return []; // only GitHub has PRs to ask about
-  const key = `${url}#${branch}`;
-  let cache: Record<string, [string, string][]> = {};
-  try { cache = JSON.parse(readFileSync(prCachePath(), "utf8")); } catch {}
+  const repo = repoFromRemote(url);
+  if (!repo) return []; // a local path has no PRs to ask about
+  const { cli, R } = forgeCli(repo), gitea = cli === "gt";
   const prs: { state: string; headRefOid: string }[] = [];
   const num = branch.match(/^pr-?(\d+)$/i)?.[1];
   const q = async (args: string[]) => {
-    const r = await $`gh pr ${args} --json state,headRefOid`.cwd(dir).quiet().nothrow();
+    // gt exits non-zero for a host it has no login for, which leaves the branch alone
+    const r = gitea ? await $`gt pr ${args} -R ${R} --json state,number`.cwd(dir).quiet().nothrow()
+      : await $`gh pr ${args} --json state,headRefOid`.cwd(dir).quiet().nothrow();
     if (r.exitCode !== 0) return;
     const j = JSON.parse(r.stdout.toString() || "[]");
-    prs.push(...(Array.isArray(j) ? j : [j]));
+    for (const p of Array.isArray(j) ? j : [j]) {
+      if (!gitea) { prs.push(p); continue; }
+      // gt's head_sha of a merged PR can be the source branch's current tip; Gitea's archived refs/pull/N/head is not.
+      // No readable ref → no evidence → the branch is kept.
+      const state = giteaState(p.state);
+      if (state !== "MERGED" && state !== "CLOSED") continue;
+      const ref = await $`git -C ${dir} ls-remote origin refs/pull/${p.number}/head`.quiet().nothrow();
+      const oid = ref.exitCode === 0 ? ref.stdout.toString().split(/\s/)[0] : "";
+      if (oid) prs.push({ state, headRefOid: oid });
+    }
   };
   if (num) await q(["view", num]);
   await q(["list", "--head", branch, "--state", "all", "--limit", "30"]);
   const done = prs.filter((p) => p.state === "MERGED" || p.state === "CLOSED").map((p): [string, string] => [p.state, p.headRefOid]);
+  // Gitea moves refs/pull/N/head when a closed PR is reopened and force-pushed, so its heads are never cached
+  if (gitea) return done;
+  const key = `${url}#${branch}`;
+  let cache: Record<string, [string, string][]> = {};
+  try { cache = JSON.parse(readFileSync(prCachePath(), "utf8")); } catch {}
   if (done.length) {
     cache[key] = done;
     try { writeFileSync(prCachePath(), JSON.stringify(cache)); } catch {}
