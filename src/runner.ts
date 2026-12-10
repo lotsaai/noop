@@ -130,7 +130,7 @@ ${signature(agent, host, cfg)}
 Git commits you create must carry the trailer:  Agent: ${agent}
 Outside the hub you are Noop: never use your agent name (${agentName(agent)}) or any other agent's name in GitHub text, commits or messages.
 
-${mergePrompt(cfg)}# Resource budget
+${mergePrompt(cfg)}${hindsightPrompt()}# Resource budget
 ${resourceNote}
 
 # Run deadline
@@ -175,6 +175,31 @@ export function sharedMcp(cfg: Cfg, env: Record<string, string | undefined> = pr
 
 /** pi's gate hook (src/pi-gates.ts). It stays in the source tree: ROOT is the data directory, which syncs to the cloud. */
 export const PI_GATES = join(import.meta.dir, "pi-gates.ts");
+
+/** The task prompt with the CLI's `preamble` (e.g. a skill invocation such as `/pstack:poteto-mode`) in front:
+ *  slash commands only expand at the very start of the prompt, and pi ends a skill name at the first space. */
+export function withPreamble(cli: string, cfg: Cfg, prompt: string): string {
+  const pre = String(cfg.clis?.[cli]?.preamble ?? "").trim();
+  return pre ? `${pre} \n\n${prompt}` : prompt;
+}
+
+/** How to reach the owner's Hindsight memory, when this machine has it: the plugin's config names the server and
+ *  the daemon's environment holds the token (never put on the command line or in the prompt). */
+export function hindsightPrompt(env: Record<string, string | undefined> = process.env, home = homedir()): string {
+  if (!env.HINDSIGHT_API_TOKEN) return "";
+  let api = "";
+  try { api = String(JSON.parse(readIf(join(home, ".hindsight", "coding-agent.json"), 100000) || "{}").apiUrl ?? ""); } catch {}
+  if (!api) return "";
+  // the header goes in on stdin (printf is a shell builtin), so the token never shows in curl's process arguments
+  const auth = `printf 'Authorization: Bearer %s' "$HINDSIGHT_API_TOKEN" | curl -s -H @-`;
+  return `# Long-term memory (Hindsight)
+The owner keeps long-term memory in Hindsight: past sessions, decisions, preferences and project history, one bank per project plus one for this hub. Before you guess what the owner means, why something is the way it is, or how another project solved the same problem, look there: use the hindsight tools when your session has them, else the API. Search across projects when the task touches them.
+- list banks: \`${auth} ${api}/v1/default/banks\`
+- recall from a bank: \`${auth} -H 'Content-Type: application/json' -d '{"query": "..."}' ${api}/v1/default/banks/<bank>/memories/recall\`
+The API needs \`$HINDSIGHT_API_TOKEN\` in your shell; where it is empty (Codex passes only allowed variables to its shell), use the hindsight tools only.
+
+`;
+}
 
 /** `mcpArgs`: the MCP flags of this run (see `mcpLaunch`); none when left out (status views, model lookups). */
 export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs: string[] = []): string[] {
