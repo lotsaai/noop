@@ -85,8 +85,8 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
   const why = mergeRefusals(cfg, target.repo, pr);
   if (why.length) throw new Error(`refused to merge ${label}:\n- ${why.join("\n- ")}`);
   if (o.dryRun) return `would merge ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method}): allowed`;
-  // gt asks to confirm unless --yes; the checks above are the confirmation
-  const r = await gh(["pr", "merge", String(target.number), "-R", R, `--${method}`, "--match-head-commit", pr!.headRefOid, ...(cli === "gt" ? ["--yes"] : [])], cli);
+  // gt asks to confirm unless --yes (the checks above are the confirmation) and would follow the repo's delete-branch default
+  const r = await gh(["pr", "merge", String(target.number), "-R", R, `--${method}`, "--match-head-commit", pr!.headRefOid, ...(cli === "gt" ? ["--delete-branch=false", "--yes"] : [])], cli);
   if (r.code !== 0) throw new Error(`${cli} pr merge ${label} failed: ${(r.err || r.out).trim()}`);
   return `merged ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method})`;
 }

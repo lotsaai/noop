@@ -95,6 +95,7 @@ describe("direct_push", () => {
     expect(repoFromRemote("ssh://git@code.lotsa.ai:2222/o/r.git")).toBe("code.lotsa.ai/o/r");
     // the key has no port: a web port could be another instance on the same host
     expect(repoFromRemote("https://code.lotsa.ai:3000/o/r.git")).toBeNull();
+    expect(repoFromRemote("https://code.lotsa.ai:443/o/r.git")).toBe("code.lotsa.ai/o/r");
     expect(repoFromRemote("https://github.com:443/o/r.git")).toBe("o/r");
     expect(repoFromRemote("/home/me/src/repo")).toBeNull();
     expect(repoFromRemote("https://evil.example/github.com/longbridge/nsh-docs")).toBeNull();
@@ -116,7 +117,7 @@ describe("direct_push", () => {
   });
 });
 
-describe("prMergeCmd on Gitea", () => {
+describe.skipIf(process.platform === "win32")("prMergeCmd on Gitea", () => { // the fake gt is a sh script
   // a fake gt on PATH: view and checks answer from env, every call is logged
   // Bun.spawn ignores a PATH set in this process, so the merge runs in a child that has the fake gt first on PATH
   const merge = (checksSha: string): [string, string] => {
@@ -138,7 +139,7 @@ console.log(await prMergeCmd({ gates: { agent_merge: ["code.lotsa.ai/o/r"] } }, 
   test("merges at the viewed head with --yes, as gt cannot prompt", () => {
     const [out, log] = merge("aaa111");
     expect(out).toBe("merged code.lotsa.ai/o/r#3 at aaa111 (--squash)");
-    expect(log).toContain("pr merge 3 -R https://code.lotsa.ai/o/r --squash --match-head-commit aaa111 --yes");
+    expect(log).toContain("pr merge 3 -R https://code.lotsa.ai/o/r --squash --match-head-commit aaa111 --delete-branch=false --yes");
   });
   test("refuses when the checks belong to another head", () => {
     const [out, log] = merge("bbb222");
