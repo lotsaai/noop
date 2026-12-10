@@ -96,6 +96,7 @@ describe("direct_push", () => {
     // the key has no port: a web port could be another instance on the same host
     expect(repoFromRemote("https://code.lotsa.ai:3000/o/r.git")).toBeNull();
     expect(repoFromRemote("https://code.lotsa.ai:443/o/r.git")).toBe("code.lotsa.ai/o/r");
+    expect(repoFromRemote("http://code.lotsa.ai:80/o/r.git")).toBeNull();
     expect(repoFromRemote("https://github.com:443/o/r.git")).toBe("o/r");
     expect(repoFromRemote("/home/me/src/repo")).toBeNull();
     expect(repoFromRemote("https://evil.example/github.com/longbridge/nsh-docs")).toBeNull();

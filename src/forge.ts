@@ -39,8 +39,8 @@ export function repoFromRemote(url: string): string | null {
   if (!m) return null;
   const [, scheme, host, port, path] = m;
   if (isGithubHost(host)) return path.toLowerCase();
-  const web = scheme?.match(/^https?/i)?.[0].toLowerCase();
-  return web && port && port !== { https: ":443", http: ":80" }[web] ? null : `${host}/${path}`.toLowerCase();
+  // :443 is https's own port; any other web port (even http's :80, as Gitea calls use https) may be another instance
+  return /^https?/i.test(scheme ?? "") && port && !(port === ":443" && /^https/i.test(scheme)) ? null : `${host}/${path}`.toLowerCase();
 }
 
 /** Gitea's PR state (`open`/`closed`/`merged`) in gh's spelling. */
