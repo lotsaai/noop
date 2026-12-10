@@ -432,7 +432,7 @@ describe.skipIf(process.platform === "win32")("ciNeedsApproval on Gitea", () => 
     const dir = mkdtempSync(join(tmpdir(), "noop-gt-")), log = join(dir, "log");
     writeFileSync(log, "");
     writeFileSync(join(dir, "gt"), `#!/bin/sh
-echo "$@" >> ${log}
+echo "$@" >> "${log}"
 case "$1 $2" in
   "pr view") echo '{"state":"${prState}","head_sha":"aaa111"}';;
   "run list") echo '${runs}';;
