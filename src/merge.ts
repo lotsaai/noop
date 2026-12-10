@@ -112,7 +112,7 @@ async function giteaPrState(n: string, url: string, label: string): Promise<PrSt
   const v = await gh(["pr", "view", n, "-R", url, "--json", "state,draft,mergeable,review_decision,head_sha"], "gt");
   if (v.code !== 0) throw new Error(`gt pr view ${label} failed: ${v.err.trim()}`);
   const c = await gh(["pr", "checks", n, "-R", url, "--json", "name,state"], "gt"); // exits 8 while pending, 1 on failure, like gh
-  if (![0, 1, 8].includes(c.code)) throw new Error(`gt pr checks ${label} failed: ${c.err.trim()}`);
+  if (![0, 1, 8].includes(c.code) || !c.out.trim()) throw new Error(`gt pr checks ${label} failed: ${c.err.trim()}`);
   return fromGitea(JSON.parse(v.out), JSON.parse(c.out || "[]"));
 }
 

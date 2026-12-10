@@ -355,8 +355,8 @@ export type PrHeads = (dir: string, branch: string) => Promise<[string, string][
 const prCachePath = () => join(homeDir(), "scratch-pr-heads.json");
 const ghPrHeads: PrHeads = async (dir, branch) => {
   const url = (await $`git -C ${dir} remote get-url origin`.quiet().nothrow()).stdout.toString().trim();
-  const repo = repoFromRemote(url), gitea = repo && giteaUrl(repo);
-  if (!/github\.com[:/]/.test(url) && !gitea) return []; // only GitHub and Gitea (gt) have PRs to ask about
+  const github = /github\.com[:/]/.test(url), repo = repoFromRemote(url), gitea = !github && repo && giteaUrl(repo); // ssh.github.com stays GitHub
+  if (!github && !gitea) return []; // only GitHub and Gitea (gt) have PRs to ask about
   const key = `${url}#${branch}`;
   let cache: Record<string, [string, string][]> = {};
   try { cache = JSON.parse(readFileSync(prCachePath(), "utf8")); } catch {}
