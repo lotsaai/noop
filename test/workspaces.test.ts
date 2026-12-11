@@ -57,6 +57,9 @@ test("a repo given as its remote name runs in a worktree of the checkout whose o
   const dir = join(home, ".noop", "work", "tool-T-6");
   expect(await taskWorkspace({ id: "T-6", repo: "git.invalid/acme/tool" }, cfg, "/hub")).toEqual({ ok: true, cwd: dir, kind: "git" });
   expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("x");
+  const gh = await repoIn(join(home, "work", "gh"));
+  await $`git -C ${gh} remote add origin https://github.com/Acme/Gh.git`.quiet();
+  expect(await taskWorkspace({ id: "T-8", repo: "github.com/acme/gh" }, cfg, "/hub")).toEqual({ ok: true, cwd: join(home, ".noop", "work", "gh-T-8"), kind: "git" });
   const miss = await taskWorkspace({ id: "T-7", repo: "acme/other" }, cfg, "/hub");
   expect(miss).toEqual({ ok: false, reason: `no checkout of acme/other on this machine: no git repo whose origin is acme/other in ${join(home, "work")} or one folder below ([resources] work_dirs)` });
   expect(existsSync(join(home, ".noop", "work", "other-T-7"))).toBe(false);

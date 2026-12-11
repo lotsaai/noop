@@ -34,9 +34,10 @@ async function findCheckout(name: string, cfg: Cfg, home = homedir()): Promise<{
   const searched: string[] = (cfg.resources?.work_dirs ?? ["~/work"]).map((d: string) => expand(d, home));
   const sub = (d: string) => { try { return readdirSync(d).sort().map((e) => join(d, e)); } catch { return []; } };
   // a .git folder, not a .git file: a worktree (e.g. a stray ../nsh-T-1) has the same origin as its checkout
-  const dirs = searched.flatMap((r) => sub(r).flatMap((d) => [d, ...sub(d)])).filter((d) => statSync(join(d, ".git"), { throwIfNoEntry: false })?.isDirectory());
+  const dirs = searched.flatMap((r) => sub(r).flatMap((d) => [d, ...sub(d)])).filter((d) => { try { return statSync(join(d, ".git")).isDirectory(); } catch { return false; } }); // a file throws ENOTDIR
   const origins = await Promise.all(dirs.map((d) => $`git -C ${d} remote get-url origin`.quiet().nothrow()));
-  const path = dirs.find((_, i) => origins[i].exitCode === 0 && repoFromRemote(origins[i].stdout.toString()) === name.toLowerCase());
+  const key = name.replace(/^(?:[\w-]+\.)*github\.com\//i, "").toLowerCase(); // repoFromRemote keys GitHub as o/r
+  const path = dirs.find((_, i) => origins[i].exitCode === 0 && repoFromRemote(origins[i].stdout.toString()) === key);
   return { path, searched };
 }
 
