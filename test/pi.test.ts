@@ -47,7 +47,7 @@ test("only an error raised inside the gate hook's tool_call handler voids a run"
 
 test("pi command: print mode with JSON and the machine's own pi setup, plus the MCP built-in and the gate hook", () => {
   const cmd = cliCommand("pi", { clis: { pi: { model: "zai/glm-5.4", thinking: "high", extensions: ["/only/router"] } } } as any);
-  expect(cmd).toEqual(["pi", "-p", "--mode", "json", "--no-session", "-e", "builtin:mcp", "-e", PI_GATES, "--model", "zai/glm-5.4", "--thinking", "high"]);
+  expect(cmd).toEqual(["pi", "-p", "--mode", "json", "--no-session", "--approve", "-e", "builtin:mcp", "-e", PI_GATES, "--model", "zai/glm-5.4", "--thinking", "high"]);
   expect(PI_GATES.endsWith(join("src", "pi-gates.ts"))).toBe(true);
   expect(AGENT_CLIS).toContain("pi");
   expect(cliName("pi")).toBe("Pi");

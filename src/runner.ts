@@ -241,8 +241,9 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
   if (cli === "pi") {
     // pi: print mode with JSON events, the prompt on stdin, no approvals asked. The machine's own pi setup loads, as
     // Claude's and Codex's do, plus the built-in MCP support (a setup may turn it off) and Noop's gate hook, which
-    // reads the run's deny list and MCP servers from the file in NOOP_PI_HOOK.
-    const cmd = ["pi", "-p", "--mode", "json", "--no-session", "-e", "builtin:mcp", "-e", PI_GATES];
+    // reads the run's deny list and MCP servers from the file in NOOP_PI_HOOK. --approve: the repo's own .pi config
+    // loads as Claude's -p loads .claude/ (print mode cannot ask, so pi would skip it).
+    const cmd = ["pi", "-p", "--mode", "json", "--no-session", "--approve", "-e", "builtin:mcp", "-e", PI_GATES];
     if (c.model) cmd.push("--model", String(c.model));
     if (c.thinking) cmd.push("--thinking", String(c.thinking));
     return cmd;
