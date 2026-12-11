@@ -5,7 +5,7 @@
 // parked or the run fails over. The gate hook itself is src/pi-gates.ts.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 export { PI_HOOK_ENV, unenforceable as unenforceableOnPi } from "./pi-gates";
 
 export const piAgentDir = () => process.env.PI_CODING_AGENT_DIR?.replace(/^~/, homedir()) || join(homedir(), ".pi", "agent");
@@ -19,7 +19,7 @@ export function piExtensions(list: unknown, agentDir = piAgentDir()): string[] {
     const path = spec.startsWith("npm:") ? join(agentDir, "npm", "node_modules", spec.slice(4).replace(/(?<=.)@[^/]*$/, ""))
       : spec.startsWith("git:") ? join(agentDir, "git", spec.slice(4).replace(/@[^/]*$/, ""))
       : spec.replace(/^~(?=\/|$)/, homedir());
-    return existsSync(path) ? ["-e", path] : [];
+    return existsSync(path) ? ["-e", resolve(path)] : []; // absolute: pi runs from another directory
   });
 }
 

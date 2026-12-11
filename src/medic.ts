@@ -72,7 +72,7 @@ export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; k
   const commands: Record<string, string[]> = {
     claude: ["claude", "-p", "--output-format", "text", "--permission-mode", "bypassPermissions", "--disallowedTools", ...deny],
     codex: ["codex", "exec", "--json", "--skip-git-repo-check", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "-"],
-    pi: ["pi", "-p", "--mode", "json", "--no-session", "-e", join(import.meta.dir, "pi-gates.ts"),
+    pi: ["pi", "-p", "--mode", "json", "--no-session", "--approve", "-e", join(import.meta.dir, "pi-gates.ts"),
       ...(cfg.clis?.pi?.model ? ["--model", String(cfg.clis.pi.model)] : [])],
   };
   console.error(`🩺 medic (${cli}) is looking at: ${problem.split("\n")[0].slice(0, 120)}`);
