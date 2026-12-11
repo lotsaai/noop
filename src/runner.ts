@@ -74,7 +74,7 @@ const RESULT_SPEC = () => `Finish the work, then end your final reply with EXACT
   "wait_until": "event only, optional: ISO date the event is expected (e.g. the next release day); the latest fallback wake-up",
   "wait_minutes": 15,   // waiting only: latest time to wake you to check again (5-120)
   "wait_check": "waiting only: a quick read-only shell command whose exit code changes when the wait is over, e.g. gh pr checks 123 -R o/r (exits 8 while pending); the daemon runs it every few minutes and wakes you as soon as it changes",
-  "summary": "1-3 sentences: what you did / found (links to PRs, commits, files). For needs_decision this is all the owner reads before choosing: say what the PR / change does and what is at stake, the facts they need to choose (not why it needs them, they know)",
+  "summary": "short, Markdown: what you did / found (links to PRs, commits, files). The chat renders Markdown and keeps line breaks: 1-3 sentences, or a few lines or bullets when there are several points (one per project, finding or step), inline code for identifiers; no headings. For needs_decision this is all the owner reads before choosing: say what the PR / change does and what is at stake, the facts they need to choose (not why it needs them, they know)",
   "question": "needs_decision only: one short sentence (under 30 characters) naming what to decide, e.g. Merge gpui-fast #97 now?; name PRs/issues with their full URL in summary and options",
   "options": ["A: <recommended> — consequence", "B: ... — consequence"],
   "recommendation": "A",
@@ -84,7 +84,7 @@ const RESULT_SPEC = () => `Finish the work, then end your final reply with EXACT
   "channels": ["existing-slug", {"name": "New topic", "goal": "what it is for"}],   // see # Channels; [] when none fits
   "followups": [{"title": "...", "body": "...", "agent": "<agent id>", "priority": "normal", "difficulty": "hard if it needs deep engineering/design work", "requires": "a capability tag only when it cannot run elsewhere: os:macos (macOS), ios (iOS simulator), android (Android emulator), os:windows|windows-vm (Windows), bench (benchmarks); omit otherwise"}]
 }
-Write summary, question, options in the owner's language (${L("English", "Simplified Chinese")} unless the owner writes otherwise), plain text, no emoji; keep identifiers, links and code as they are.
+Write summary, question, options in the owner's language (${L("English", "Simplified Chinese")} unless the owner writes otherwise), no emoji; question and options plain text; keep identifiers, links and code as they are.
 Only use needs_decision after doing all preparation that does not depend on the answer.
 A verification gap another machine can close (macOS real window, iOS/Android emulator, Windows) is not something to report to the owner: add that check as a followup with its \`requires\` tag and a definition of done. For an owner request the daemon then holds your result and wakes you to report once, verified. Name a gap in the summary only when no machine in the fleet can close it.
 If this task is a followup of a task that is still open (source followup:<id>) and you find a code change is needed, do not open a parallel PR for the same change: check gh pr list --author @me for the parent's open PR, push to that branch or report the needed change in your summary; the parent may already be fixing it (T-13646: Noop #567 and #568 were the same commit from parent and followup).

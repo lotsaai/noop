@@ -1205,6 +1205,7 @@ test("pasted long text attachments are inlined for the chat brain", async () => 
 test("a parked run reports progress to the chat once per new summary", () => {
   expect(waitProgressIsNew({}, { summary: "Fixed the click; PR #514 pushed", waiting_on: "CI" })).toBe(true);
   expect(waitProgressIsNew({ wait_note: "Fixed the click; PR #514 pushed" }, { summary: "Fixed the click; PR #514 pushed ", waiting_on: "CI" })).toBe(false);
+  expect(waitProgressIsNew({ wait_note: "CI running - PR #12 pushed" }, { summary: "CI running\n- PR #12 pushed", waiting_on: "CI" })).toBe(false);
   expect(waitProgressIsNew({ wait_note: "old" }, { summary: "CI green, merge card next", waiting_on: "owner" })).toBe(true);
   expect(waitProgressIsNew({}, { summary: "", waiting_on: "CI" })).toBe(false);
   expect(waitProgressIsNew({}, checkpointFallback("T-1", "/tmp/r.log"))).toBe(false);
