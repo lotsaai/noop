@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { piExtensions, piFailure, piHookError, piMessages, piModel, piOneShot, piRetryError, piText } from "../src/pi-output";
 import { PI_GATES, cliCommand, parseResult, runAgent } from "../src/runner";
 import { type Account, type PiProbe, accountEnv, allAccounts, classify, loginHint, pendingLoginIds, piUsable, reportFailure, usable } from "../src/accounts";
@@ -59,6 +59,9 @@ test("router/judge/chat extensions: the chosen installed ones, as paths; missing
   expect(piExtensions(["npm:pi-ollama-cloud", "npm:@me/pi-x@1.2.0", "git:github.com/me/ext@v1", join(dir, "local"), "npm:not-installed"], dir)).toEqual([
     "-e", join(dir, "npm/node_modules/pi-ollama-cloud"), "-e", join(dir, "npm/node_modules/@me/pi-x"), "-e", join(dir, "git/github.com/me/ext"), "-e", join(dir, "local")]);
   expect(piExtensions(undefined, dir)).toEqual([]);
+  // a relative path is checked and passed as the same absolute path: pi runs from another directory
+  const rel = relative(process.cwd(), join(dir, "local"));
+  expect(piExtensions([rel], dir)).toEqual(["-e", join(dir, "local")]);
   expect(piOneShot("ollama-cloud/glm-5.4", undefined, ["-e", "/x"])).toContain("/x");
 });
 
