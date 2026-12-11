@@ -596,7 +596,7 @@ async function _claim(path: string, host: string): Promise<string | null> {
 export function journal(host: string, line: string) {
   const f = P("journal", `${today()}.md`);
   if (!existsSync(f)) writeFileSync(f, `# Journal ${today()}\n\n`);
-  appendFileSync(f, `- ${hhmm()} \`${host}\` ${line}\n`);
+  appendFileSync(f, `- ${hhmm()} \`${host}\` ${line.replace(/\s*\n\s*/g, " ⏎ ")}\n`); // one entry per line; summaries can be multi-line Markdown
 }
 
 /** Torn-write protection (src/integrity.ts). A crash can leave a file at full length but zero-filled; sync refuses to push such

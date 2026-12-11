@@ -449,7 +449,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
 export function waitProgressIsNew(meta: Record<string, string | undefined>, res: Pick<Result, "summary" | "waiting_on">): boolean {
   const s = res.summary?.trim();
   if (!s || /^checkpoint saved/.test(res.waiting_on ?? "")) return false;
-  return s !== (meta.wait_note ?? "").trim();
+  return s.replace(/\n/g, " ") !== (meta.wait_note ?? "").trim(); // wait_note is frontmatter, which writeDoc keeps on one line
 }
 
 export function checkpointFallback(id: string, log: string, resumeAt = Date.now() + 5 * 60_000): Result {

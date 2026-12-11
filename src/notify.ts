@@ -57,7 +57,7 @@ export async function notify(text: string, cfg: Cfg, o: NotifyOpts = {}): Promis
     } else if (n.slack_webhook) { await post(n.slack_webhook, { text }); ids.push("slack:webhook"); }
   } catch (e) { console.error("slack notify failed", e); }
   try {
-    const content = text.replace(/\*/g, "**").slice(0, 1900);
+    const content = text.replace(/(?<!\*)\*(?![*\s])([^*\n]+?)\*(?!\*)/g, "**$1**").slice(0, 1900); // Slack-style *bold*; Markdown **bold** and "* item" stay
     if (n.discord_bot_token && n.discord_channel) {
       const fd = new FormData();
       fd.append("payload_json", JSON.stringify({ content }));
