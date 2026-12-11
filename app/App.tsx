@@ -669,15 +669,46 @@ const repoWord = (name: string, sp: string) => !/^(pr|issue)s?$/i.test(name) && 
 const LABEL = /(?:^|[\n。；;，,])[\s*+\-\d.)]*([A-Za-z][\w.-]*)\**\s*[:：](?!\/\/)/g;
 
 /**
- * A "#746" is a GitHub PR or issue: "nsh #747" / "NSH#747" links to that repository when the channel has linked it
- * before; a bare "#747" to the one repository the message, or what it is about (`context`: a card's options, the
- * thread it belongs to), names. Code spans and existing Markdown links are left alone.
+ * The message's plain texts in reading order, each with its offset in `words`: the message's words with a newline per
+ * break, block and table cell. Code, link words and link targets count toward the offsets but are never handed to
+ * `f`; what `f` returns replaces its text.
  */
-function linkRepoRefs(text: string, context = ""): string {
-  const known = reposIn(`${text}\n${context}`, new Map(knownRepos()));
-  if (!known.size) return text;
+function eachText(blocks: TextViewBlock[], f: (text: string, at: number) => TextViewInline[] | undefined): { blocks: TextViewBlock[]; words: string } {
+  let words = "";
+  const inlines = (list: TextViewInline[], plain = true): TextViewInline[] => list.flatMap((i): TextViewInline[] => {
+    if (i.type === "text") { const at = words.length; words += i.text; return (plain && f(i.text, at)) || [i]; }
+    if (i.type === "break") words += "\n";
+    else if (i.type === "code") words += i.code;
+    else if (i.type === "link") { const content = inlines(i.content, false); words += ` ${i.url}`; return [{ ...i, content }]; }
+    else if ("content" in i && Array.isArray(i.content)) return [{ ...i, content: inlines(i.content, plain) } as TextViewInline];
+    else if ("text" in i && typeof i.text === "string") words += i.text;
+    return [i];
+  });
+  const cells = (row: { content: TextViewInline[] }[]) => row.map((c) => { const x = { ...c, content: inlines(c.content) }; words += "\n"; return x; });
+  const each = (list: TextViewBlock[]): TextViewBlock[] => list.map((b): TextViewBlock => {
+    const x = { ...b } as Record<string, unknown>;
+    if (Array.isArray(x.content)) x.content = inlines(x.content as TextViewInline[]);
+    if (Array.isArray(x.children)) x.children = each(x.children as TextViewBlock[]);
+    if (Array.isArray(x.items)) x.items = (x.items as { children: TextViewBlock[] }[]).map((it) => ({ ...it, children: each(it.children) }));
+    if (Array.isArray(x.head)) x.head = cells(x.head as { content: TextViewInline[] }[]);
+    if (Array.isArray(x.rows)) x.rows = (x.rows as { content: TextViewInline[] }[][]).map(cells);
+    words += "\n";
+    return x as TextViewBlock;
+  });
+  return { blocks: each(blocks), words };
+}
+
+/**
+ * A "#746" is a GitHub PR or issue: "nsh #747" / "NSH#747" links to that repository when the channel has linked it
+ * before; a bare "#747" to the one repository the message (`source`), or what it is about (`context`: a card's
+ * options, the thread it belongs to), names. It works on the parsed message, so code and existing links are left alone.
+ */
+function linkRepoRefs(blocks: TextViewBlock[], source: string, context = ""): TextViewBlock[] {
+  const known = reposIn(`${source}\n${context}`, new Map(knownRepos()));
+  if (!known.size) return blocks;
+  const text = eachText(blocks, () => undefined).words;
   // the repositories in play: linked ones, and "name#N" naming a known one
-  const named = new Set<string>([...reposIn(`${text}\n${context}`).values()]);
+  const named = new Set<string>([...reposIn(`${source}\n${context}`).values()]);
   for (const m of `${text}\n${context}`.matchAll(REF)) {
     const slug = m[2] && known.get(m[2].toLowerCase());
     if (slug) named.add(slug);
@@ -701,18 +732,30 @@ function linkRepoRefs(text: string, context = ""): string {
   for (const m of text.matchAll(LABEL)) if (repoWord(m[1], "") && !slugOf(m[1])) marks.push([m.index! + m[0].lastIndexOf(m[1]), ""]);
   marks.sort((a, b) => a[0] - b[0]);
   const near = (at: number) => { let s: string | null = null; for (const [i, slug] of marks) { if (i >= at) break; s = slug; } return s; };
-  const url = (slug: string, n: string) => `https://github.com/${slug}/issues/${n}`;
-  let base = 0;
-  return text.split(/(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/).map((part, i) => { const off = base; base += part.length; return i % 2 ? part : part.replace(
-    REF,
-    (all, pre: string, name: string | undefined, sp: string, n: string, at: number) => {
+  const link = (slug: string, n: string, words: string): TextViewInline => ({ type: "link", url: `https://github.com/${slug}/issues/${n}`, content: [{ type: "text", text: words }] });
+  return eachText(blocks, (t, at) => {
+    const out: TextViewInline[] = [];
+    let done = 0;
+    for (const m of t.matchAll(REF)) {
+      const [all, pre, name, sp, n] = m as unknown as [string, string, string | undefined, string, string];
+      let from = m.index! + pre.length;
       const slug = name && slugOf(name);
-      if (slug) return `${pre}[${name}${sp}#${n}](${url(slug, n)})`;
-      const repo = near(off + at + pre.length) ?? only;
-      if (!repo || (name && repoWord(name, sp))) return all;
-      return `${pre}${name ? name + sp : ""}[#${n}](${url(repo, n)})`;
-    },
-  ); }).join("");
+      let to: TextViewInline;
+      if (slug) to = link(slug, n, `${name}${sp}#${n}`);
+      else {
+        const repo = near(at + from) ?? only;
+        if (!repo || (name && repoWord(name, sp))) continue;
+        if (name) from += name.length + sp.length;
+        to = link(repo, n, `#${n}`);
+      }
+      if (from > done) out.push({ type: "text", text: t.slice(done, from) });
+      out.push(to);
+      done = m.index! + all.length;
+    }
+    if (!done) return undefined;
+    if (done < t.length) out.push({ type: "text", text: t.slice(done) });
+    return out;
+  }).blocks;
 }
 
 /** Texts inside a pressable chip: a pointer, not the I-beam selectable texts force (per view on Linux). */
@@ -755,8 +798,8 @@ function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?:
   const lineHeight = () => (props.quiet ? 19 : small ? 21 : size.line) * k();
   const doc = () => {
     // Reports preserve identifiers as text; chat-only chips can replace a heading prefix with an invisible attachment.
-    const d = parseHubMarkdown(linkRepoRefs(props.text, props.context), props.report, props.report ? [] : EXTENSIONS);
-    return messageTags({ ...d, blocks: ghBlocks(d.blocks) }, platform.os);
+    const d = parseHubMarkdown(props.text, props.report, props.report ? [] : EXTENSIONS);
+    return messageTags({ ...d, blocks: ghBlocks(linkRepoRefs(d.blocks, props.text, props.context)) }, platform.os);
   };
   return (
     <View style={{ gap: 6 }}>
@@ -772,7 +815,6 @@ function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?:
         styles={{
           root: { gap: 8 * k(), fontSize: fontSize(), lineHeight: lineHeight(), color: small ? colors.muted : colors.text },
           code: { fontFamily: MONO, fontSize: (small ? 13 : 14.5) * k(), color: colors.text, backgroundColor: alpha(colors.text, 0.07) },
-          emphasis: { fontStyle: "normal", fontWeight: "600" },
           link: { color: linkColor(), textDecorationColor: token("link-underline") },
         }}
       />

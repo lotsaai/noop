@@ -692,6 +692,32 @@ describe("channel", () => {
     expect(app.openedUrls()).toEqual(["https://github.com/acme/nsh/issues/1394"]);
   });
 
+  test("refs in list items and table cells link too; a ref in code stays text", async () => {
+    const thread = [
+      { id: "e10", ts: ts(10), from: "reviewer@linux-box", kind: "notice", text: "Reviewed nsh #740.\n\n- see #741\n\n| repo | PR |\n|---|---|\n| nsh | #742 |\n\nnot `#743`" },
+    ];
+    const app = await open("./App.tsx", { storage: STORAGE, network: hub([], [prDecision, ...thread]), width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("text:#742");
+    await app.press("text:#741");
+    await app.press("text:#742");
+    expect(app.openedUrls()).toEqual(["https://github.com/acme/nsh/issues/741", "https://github.com/acme/nsh/issues/742"]);
+    let linked = true;
+    await app.press("text:#743").catch(() => { linked = false; });
+    expect(linked).toBe(false);
+    expect(app.openedUrls().length).toBe(2);
+  });
+
+  test("a labeled link names its repository for the refs after it", async () => {
+    const thread = [
+      { id: "e10", ts: ts(10), from: "reviewer@linux-box", kind: "notice", text: "[Fix](https://github.com/acme/web/pull/3) closes #12. [Fix](https://github.com/acme/nsh/pull/4) closes #13." },
+    ];
+    const app = await open("./App.tsx", { storage: STORAGE, network: hub([], thread), width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("text:#13");
+    await app.press("text:#12");
+    await app.press("text:#13");
+    expect(app.openedUrls()).toEqual(["https://github.com/acme/web/issues/12", "https://github.com/acme/nsh/issues/13"]);
+  });
+
   test("an answer quotes the card it replies to; pressing the quote previews it, Go to message goes back", async () => {
     const reply = { id: "e9", ts: ts(9), from: "owner", kind: "owner", ref: "D-0001", text: "B，但先跑一遍测试" };
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([], [reply]), width: 1200, height: 800, platform: "macos" });

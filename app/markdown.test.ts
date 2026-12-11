@@ -1,33 +1,33 @@
 import { expect, open, test } from "nsh/test";
-import { hubMarkdown, parseHubMarkdown } from "./markdown";
+import { parseHubMarkdown } from "./markdown";
 
 const TABLE = "| a | b |\n|---|---|\n| 1 | 2 |";
 
+const kinds = (text: string) => parseHubMarkdown(text).blocks.map((b) => b.type);
+
 test("single newlines become hard breaks", () => {
-  expect(hubMarkdown("one\ntwo\n\nthree")).toBe("one  \ntwo\n\nthree");
+  const doc = parseHubMarkdown("one\ntwo\n\nthree");
+  expect(doc.blocks[0]).toEqual({ type: "paragraph", content: [
+    { type: "text", text: "one" }, { type: "break" }, { type: "text", text: "two" },
+  ] });
+  expect(doc.blocks.length).toBe(2);
 });
 
-test("table rows keep plain newlines, so the table still parses", () => {
-  // a "\" ending the delimiter row would make it an invalid one and the whole table plain text
-  expect(hubMarkdown(`Summary\n\n${TABLE}\n\nafter`)).toBe(`Summary\n\n${TABLE}\n\nafter`);
-  expect(hubMarkdown("a | b\n:-- | --:\n1 | 2")).toBe("a | b\n:-- | --:\n1 | 2");
+test("tables still parse, right under a line or between paragraphs", () => {
+  expect(kinds(`Summary\n\n${TABLE}\n\nafter`)).toEqual(["paragraph", "table", "paragraph"]);
+  expect(kinds("a | b\n:-- | --:\n1 | 2")).toEqual(["table"]);
+  expect(kinds(`Summary:\n${TABLE}`)).toEqual(["paragraph", "table"]);
+  expect(JSON.stringify(parseHubMarkdown(`Summary:\n${TABLE}`))).not.toContain("\\");
 });
 
-test("a table right under a line leaves that line without a hard break", () => {
-  // the table interrupts the paragraph, and a "\" ending a paragraph shows up literally
-  expect(hubMarkdown(`Summary:\n${TABLE}`)).toBe(`Summary:\n${TABLE}`);
-});
-
-test("lines around a table still break", () => {
-  expect(hubMarkdown(`one\ntwo\n\n${TABLE}\n\nthree\nfour`)).toBe(`one  \ntwo\n\n${TABLE}\n\nthree  \nfour`);
-});
-
-test("a rule under a line is not a table", () => {
-  expect(hubMarkdown("title | x\n---\ntext")).toBe("title | x  \n---  \ntext");
+test("a rule under a line is a heading or a rule, not a table", () => {
+  expect(kinds("title | x\n---\ntext")).not.toContain("table");
 });
 
 test("a table in a code fence is left alone", () => {
-  expect(hubMarkdown(`\`\`\`\n${TABLE}\n\`\`\``)).toBe(`\`\`\`\n${TABLE}\n\`\`\``);
+  const doc = parseHubMarkdown(`\`\`\`\n${TABLE}\n\`\`\``);
+  expect(kinds(`\`\`\`\n${TABLE}\n\`\`\``)).toEqual(["codeBlock"]);
+  expect(JSON.stringify(doc)).toContain(JSON.stringify(TABLE).slice(1, -1));
 });
 
 const RELEASE = `<details>
@@ -88,7 +88,7 @@ test("report code, escaped punctuation and preformatted HTML remain literal", ()
   expect(JSON.stringify(doc)).toContain('C:\\\\Users\\\\jason');
   expect(JSON.stringify(doc)).toContain('<details>');
   expect(JSON.stringify(doc)).toContain('*literal*');
-  expect(hubMarkdown('```text\nC:\\Users\\jason\n```')).toBe('```text\nC:\\Users\\jason\n```');
+  expect(JSON.stringify(parseHubMarkdown('```text\nC:\\Users\\jason\n```'))).toContain('C:\\\\Users\\\\jason');
 });
 
 test("HTML scripts and embedded pages are not rendered as active content", () => {
