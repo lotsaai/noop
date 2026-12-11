@@ -368,6 +368,8 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // NOOP_MODEL: the run's model, for signatures the agent's commands add (`noop slack reply`)
   const env: Record<string, string | undefined> = { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", NOOP_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...mcp.env, ...extraEnv, HUB_DATA: ROOT };
   if (piHook) { delete env.NOOP_PI_MODEL; env[PI_HOOK_ENV] = piHook; } // the model is on pi's command line already
+  // a mise shim (claude, codex…) refuses to start in a checkout whose mise.toml was never `mise trust`ed
+  if (existsSync(dir)) env.MISE_TRUSTED_CONFIG_PATHS = [process.env.MISE_TRUSTED_CONFIG_PATHS, dir].filter(Boolean).join(":");
   const input = promptStdin(prompt);
   const proc = Bun.spawn(unshim(cmd), { cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env });
   input.done();
