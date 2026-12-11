@@ -132,11 +132,6 @@ export async function taskWorkspace(meta: { id: string; repo?: string } | Record
   log: (line: string) => void = () => {}): Promise<Workspace> {
   if (!meta.repo) return { ok: true, cwd: fallback, kind: "hub" };
   let repo = expand(meta.repo);
-  if (!existsSync(repo) && /^\w[\w.-]*(\/[\w.-]+){1,2}$/.test(meta.repo)) {
-    const found = await findCheckout(meta.repo, cfg);
-    if (!found.path) return { ok: false, reason: `no checkout of ${meta.repo} on this machine: no git repo whose origin is ${meta.repo} in ${found.searched.join(", ")} or one folder below ([resources] work_dirs)` };
-    repo = found.path;
-  }
   const root = workspaceRoot(cfg);
   if (within(repo, root)) return { ok: true, cwd: repo, kind: existsSync(join(repo, ".jj")) ? "jj" : existsSync(join(repo, ".git")) ? "git" : "scratch" }; // already a Noop workspace
   const blocked = workspaceBlocker({ id: meta.id, repo: meta.repo }, cfg);
@@ -157,6 +152,12 @@ export async function taskWorkspace(meta: { id: string; repo?: string } | Record
     if (existsSync(dir)) {
       if (existsSync(join(dir, ".jj"))) throw new Error(`${dir} is a Jujutsu checkout without a Noop record; it was kept and not reused`);
       return { ok: true, cwd: dir, kind: existsSync(join(dir, ".git")) ? "git" : "scratch" };
+    }
+    // only a new workspace needs the source checkout; a resumed task keeps the one it has
+    if (!existsSync(repo) && /^\w[\w.-]*(\/[\w.-]+){1,2}$/.test(meta.repo)) {
+      const found = await findCheckout(meta.repo, cfg);
+      if (!found.path) return { ok: false, reason: `no checkout of ${meta.repo} on this machine: no git repo whose origin is ${meta.repo} in ${found.searched.join(", ")} or one folder below ([resources] work_dirs)` };
+      repo = found.path;
     }
     mkdirSync(root, { recursive: true });
     if (cfg.resources?.workspace_backend === "jj") {
