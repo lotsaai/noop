@@ -27,6 +27,20 @@ export const workspaceRoot = (cfg: Cfg, home = homedir()): string =>
 /** Folder name of a task's worktree: "<repo>-<task id>", e.g. nsh-T-11390. */
 export const workspaceName = (repo: string, id: string): string => `${basename(expand(repo))}-${id}`;
 
+/** The owner's checkout of `name` ("lotsaai/noop", Gitea "host/owner/repo"): a git repo one or two folders under
+ *  `[resources].work_dirs` whose origin is that repo, whatever the folder is called (~/github/huacnlee/noop). A short
+ *  name used to resolve against the daemon's cwd and give the task an empty folder (T-0038, 2026-12-11). */
+async function findCheckout(name: string, cfg: Cfg, home = homedir()): Promise<{ path?: string; searched: string[] }> {
+  const searched: string[] = (cfg.resources?.work_dirs ?? ["~/work"]).map((d: string) => expand(d, home));
+  const sub = (d: string) => { try { return readdirSync(d).sort().map((e) => join(d, e)); } catch { return []; } };
+  // a .git folder, not a .git file: a worktree (e.g. a stray ../nsh-T-1) has the same origin as its checkout
+  const dirs = searched.flatMap((r) => sub(r).flatMap((d) => [d, ...sub(d)])).filter((d) => { try { return statSync(join(d, ".git")).isDirectory(); } catch { return false; } }); // a file throws ENOTDIR
+  const origins = await Promise.all(dirs.map((d) => $`git -C ${d} remote get-url origin`.quiet().nothrow()));
+  const key = name.replace(/^(?:[\w-]+\.)*github\.com\//i, "").toLowerCase(); // repoFromRemote keys GitHub as o/r
+  const path = dirs.find((_, i) => origins[i].exitCode === 0 && repoFromRemote(origins[i].stdout.toString()) === key);
+  return { path, searched };
+}
+
 /** Where a task runs. `hub`: no repo; `scratch`: a plain folder (the repo is not a git checkout here); `git`: a git
  *  worktree of the owner's repo; `jj`: a Jujutsu workspace of Noop's own clone. A failure starts no agent. */
 export type Workspace = { ok: true; cwd: string; kind: "hub" | "scratch" | "git" | "jj" } | { ok: false; reason: string };
@@ -117,12 +131,12 @@ export function workspaceBlocker(meta: { id: string; repo?: string }, cfg: Cfg):
 export async function taskWorkspace(meta: { id: string; repo?: string } | Record<string, string>, cfg: Cfg, fallback: string,
   log: (line: string) => void = () => {}): Promise<Workspace> {
   if (!meta.repo) return { ok: true, cwd: fallback, kind: "hub" };
-  const repo = expand(meta.repo);
+  let repo = expand(meta.repo);
   const root = workspaceRoot(cfg);
   if (within(repo, root)) return { ok: true, cwd: repo, kind: existsSync(join(repo, ".jj")) ? "jj" : existsSync(join(repo, ".git")) ? "git" : "scratch" }; // already a Noop workspace
   const blocked = workspaceBlocker({ id: meta.id, repo: meta.repo }, cfg);
   if (blocked) return { ok: false, reason: blocked };
-  const dir = join(root, workspaceName(repo, meta.id));
+  const dir = join(root, workspaceName(meta.repo, meta.id)); // the name workspaceBlocker checks
   try {
     const rec = readRecord(recordPath(dir));
     if (rec) {
@@ -138,6 +152,12 @@ export async function taskWorkspace(meta: { id: string; repo?: string } | Record
     if (existsSync(dir)) {
       if (existsSync(join(dir, ".jj"))) throw new Error(`${dir} is a Jujutsu checkout without a Noop record; it was kept and not reused`);
       return { ok: true, cwd: dir, kind: existsSync(join(dir, ".git")) ? "git" : "scratch" };
+    }
+    // only a new workspace needs the source checkout; a resumed task keeps the one it has
+    if (!existsSync(repo) && /^\w[\w.-]*(\/[\w.-]+){1,2}$/.test(meta.repo)) {
+      const found = await findCheckout(meta.repo, cfg);
+      if (!found.path) return { ok: false, reason: `no checkout of ${meta.repo} on this machine: no git repo whose origin is ${meta.repo} in ${found.searched.join(", ")} or one folder below ([resources] work_dirs)` };
+      repo = found.path;
     }
     mkdirSync(root, { recursive: true });
     if (cfg.resources?.workspace_backend === "jj") {

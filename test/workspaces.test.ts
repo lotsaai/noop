@@ -48,6 +48,25 @@ test("a repo task runs in its own worktree under the workspace root, never in th
   expect(await taskWorkspace({ id: "T-2" }, cfg, "/hub")).toEqual({ ok: true, cwd: "/hub", kind: "hub" });
 }));
 
+test("a repo given as its remote name runs in a worktree of the checkout whose origin it is; none found fails the task", () => withoutJj(async () => {
+  const home = tmp("noop-ws-");
+  await repoIn(join(home, "work", "acme", "other"));
+  const repo = await repoIn(join(home, "work", "fork", "renamed"));
+  await $`git -C ${repo} remote add origin https://git.invalid/Acme/tool.git`.quiet();
+  const cfg = { resources: { work_dirs: [join(home, "work")], workspace_dir: join(home, ".noop", "work") } };
+  const dir = join(home, ".noop", "work", "tool-T-6");
+  expect(await taskWorkspace({ id: "T-6", repo: "git.invalid/acme/tool" }, cfg, "/hub")).toEqual({ ok: true, cwd: dir, kind: "git" });
+  expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("x");
+  await $`git -C ${repo} remote set-url origin https://git.invalid/acme/moved.git`.quiet(); // a resumed task keeps its workspace
+  expect(await taskWorkspace({ id: "T-6", repo: "git.invalid/acme/tool" }, cfg, "/hub")).toEqual({ ok: true, cwd: dir, kind: "git" });
+  const gh = await repoIn(join(home, "work", "gh"));
+  await $`git -C ${gh} remote add origin https://github.com/Acme/Gh.git`.quiet();
+  expect(await taskWorkspace({ id: "T-8", repo: "github.com/acme/gh" }, cfg, "/hub")).toEqual({ ok: true, cwd: join(home, ".noop", "work", "gh-T-8"), kind: "git" });
+  const miss = await taskWorkspace({ id: "T-7", repo: "acme/other" }, cfg, "/hub");
+  expect(miss).toEqual({ ok: false, reason: `no checkout of acme/other on this machine: no git repo whose origin is acme/other in ${join(home, "work")} or one folder below ([resources] work_dirs)` });
+  expect(existsSync(join(home, ".noop", "work", "other-T-7"))).toBe(false);
+}));
+
 test("when no worktree can be made the task still runs under the workspace root", () => withoutJj(async () => {
   const home = tmp("noop-ws-");
   const notRepo = join(home, "work", "plain");
